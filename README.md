@@ -39,7 +39,15 @@ sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-c
 
 `./build.sh --prepare` verifica y aplica la serie sin compilar. `--published` genera una variante de comparación con el binario anterior al parche 0021. `JOBS=2` limita el trabajo simultáneo cuando otras aplicaciones necesitan memoria.
 
-`python3 -m unittest discover -s tests` comprueba la lógica del botón con eventos simulados.
+`python3 -m unittest discover -s tests` comprueba el botón, la detección del firmware y el RTC, y las verificaciones del instalador.
+
+### Compilación `7.3.7+20261202-5+source`
+
+El paquete ARM64 construido desde el commit `aa750b6` queda en `dist/`. Se verificaron su SHA-256, los 1.923 módulos y la combinación del overlay del uConsole con los cuatro DTB de CM5 y CM5 Lite. La prueba física anterior corresponde al kernel base. Para esta compilación queda pendiente comprobar que el aviso de IRQ desaparezca al reanudar.
+
+```sh
+(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-5+source_arm64.deb.sha256)
+```
 
 ## Comprobación y respaldo previos
 
