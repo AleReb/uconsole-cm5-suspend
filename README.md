@@ -11,7 +11,7 @@ Paquete experimental para el ClockworkPi uConsole con Raspberry Pi Compute Modul
 | Larga, a partir de 2,5 segundos | Solicita un apagado ordenado mediante `systemctl poweroff`. Si la pulsación despierta el equipo, espera a que systemd complete su transición de reanudación. |
 | Mantenida durante 10 segundos | Corte de energía por hardware. Resérvalo para recuperar un sistema bloqueado. |
 
-**La prueba del foro se hizo en Gentoo.** El autor verificó el kernel de 4 KiB, el despertar del AXP228 mediante sondeos del RTC y la suspensión del NVMe entre sondeos. Su overlay asigna la pulsación corta a la pantalla y la larga a suspender. Este repositorio conserva los parches del kernel y adapta las dos pulsaciones para Debian con un overlay y un servicio de systemd. El servicio selecciona `mem` y `deep` en la configuración temporal de systemd e ignora la pulsación corta que se entrega durante o inmediatamente después de despertar. La suspensión y el botón con este paquete todavía requieren una prueba física en Debian. [Prueba original en Gentoo](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114) · [Asignación original](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [Configuración de suspensión de Debian 13](https://manpages.debian.org/trixie/systemd/systemd-sleep.conf.5.en.html)
+**La prueba del foro se hizo en Gentoo.** El autor verificó el kernel de 4 KiB, el despertar del AXP228 mediante sondeos del RTC y la suspensión del NVMe entre sondeos. Su overlay asigna la pulsación corta a la pantalla y la larga a suspender. Este repositorio conserva los parches del kernel y adapta las dos pulsaciones para Debian con un overlay y un servicio de systemd. El servicio selecciona `mem` y `deep` en la configuración temporal de systemd e ignora la pulsación corta que se entrega durante o inmediatamente después de despertar. [Prueba original en Gentoo](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114) · [Asignación original](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [Configuración de suspensión de Debian 13](https://manpages.debian.org/trixie/systemd/systemd-sleep.conf.5.en.html)
 
 ## Requisitos para probar
 
@@ -69,6 +69,14 @@ sudo journalctl -k -b --grep='PM: suspend (entry|exit)'
 ```
 
 Comprueba pantalla, teclado, NVMe, Wi-Fi y audio al volver. Después de validar la suspensión manual, puedes volver al kernel habitual, retirar la preparación con `sudo uconsole-suspend-boot remove` y volver a ejecutar `sudo ./install.sh --apply --buttons` para ensayar la asignación del botón. En ese modo, `systemctl status 'uconsole-suspend-button@*.service'` muestra si el servicio detectó el botón. La suspensión automática por inactividad se puede configurar después de verificar ambos ciclos.
+
+### Ensayos en Debian 13
+
+En el CM5 Rev 1.0 con arranque NVMe y EEPROM del 2 de diciembre de 2026, el registro confirmó dos ciclos `deep` con alarma RTC de 45 y 15 segundos. Entre la entrada y la salida registradas pasaron 49 y 20 segundos. Se oyó un chasquido en los parlantes durante los sondeos del RTC en ambos ensayos, incluido el segundo con `Speaker Switch` de ALSA apagado. Ambos ciclos registraron `Unbalanced IRQ 172 wake disable` en la reanudación del AXP228. Estos hallazgos quedan pendientes antes de habilitar la suspensión por inactividad.
+
+En un tercer ensayo se habilitó temporalmente el servicio del botón durante el mismo arranque de prueba. Una pulsación corta inició `deep` a las 00:32:44 y el registro identificó el AXP228 como causa del despertar antes del vencimiento de la alarma de respaldo. La salida se registró a las 00:32:59. El aviso de IRQ se repitió. Quedó pendiente confirmar si el chasquido se oyó también al despertar con el botón.
+
+El overlay original controla el amplificador de parlantes por GPIO11 del RP1. El sondeo del botón despierta brevemente el RP1 para leer el AXP228. El repositorio original no documenta el chasquido ni cambia el GPIO del amplificador al detectar el botón. [Parche de audio original](https://github.com/noktoborus/uconsole-gentoo/tree/7cb2c5d3fe4c0ea9c1570d5183fbee29bb0751b3/sys-kernel/uconsole-pi-kernel/files/7.3.7/patches) · [Sondeo en Gentoo](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)
 
 Cuando la prueba resulte satisfactoria, puedes seleccionar el kernel de forma persistente con `sudo uconsole-suspend-boot enable`. Para volver al kernel habitual y retirar el paquete, ejecuta:
 
