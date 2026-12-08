@@ -58,10 +58,10 @@ sudo ./install.sh --apply --tryboot
 
 Si solo tienes el `.deb`, instálalo con `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-5+source_arm64.deb` y ejecuta `sudo uconsole-suspend-boot stage`. `stage` exige un respaldo válido antes de escribir en la partición de firmware. Genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A en el directorio `uconsole-suspend/` de esa partición. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
 
-Después del arranque comprueba `uname -r`, `/sys/power/state` y `/sys/power/mem_sleep`. La compilación con el parche 0021 debe indicar `7.3.7-uconsole-cm5-suspend`, `mem` debe aparecer entre los estados y `[deep]` debe ser el modo seleccionado. Guarda el trabajo y programa un despertar con el RTC antes de suspender:
+Después del arranque comprueba `uname -r`, `/sys/power/state` y `/sys/power/mem_sleep`. La compilación con el parche 0021 debe indicar `7.3.7-uconsole-cm5-suspend`, `mem` debe aparecer entre los estados y `[deep]` debe ser el modo seleccionado. Si hay un RTC externo, `grep -H '^rpi-rtc' /sys/class/rtc/rtc*/name` identifica el dispositivo integrado del CM5. El verificador lo selecciona automáticamente. Para la prueba manual, guarda el trabajo y programa un despertar usando su número:
 
 ```sh
-sudo rtcwake -m no -s 45
+sudo rtcwake -d /dev/rtc0 -m no -s 45
 sudo systemctl suspend
 sudo journalctl -k -b --grep='PM: suspend (entry|exit)'
 ```

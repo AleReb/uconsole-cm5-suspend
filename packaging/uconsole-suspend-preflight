@@ -78,8 +78,7 @@ def check_boot(package):
     if pending or Path("/run/rpi-eeprom-update-pending").exists():
         raise ValueError("Existe una actualización de EEPROM pendiente. Resuélvela antes del ensayo.")
     boot_code["BootInstallation"](BOOT, package).test_config()
-    if not Path("/sys/class/rtc/rtc0/wakealarm").is_file():
-        raise ValueError("No se encontró la alarma de rtc0.")
+    boot_code["firmware_rtc"]()
     firmware = package / "firmware"
     firmware_size = sum(path.stat().st_size for path in firmware.rglob("*") if path.is_file())
     current_initramfs = max((p.stat().st_size for p in (*BOOT.glob("initramfs*"), *BOOT.glob("initrd.img*"))), default=0)

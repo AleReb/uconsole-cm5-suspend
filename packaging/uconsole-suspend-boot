@@ -62,6 +62,15 @@ def rex_audio_unit():
                  if (path := Path(root, REX_AUDIO_UNIT)).is_file()), None)
 
 
+def firmware_rtc(directory=Path("/sys/class/rtc")):
+    for rtc in sorted(directory.glob("rtc[0-9]*")):
+        compatible = rtc / "device/of_node/compatible"
+        if (rtc / "wakealarm").is_file() and compatible.is_file() and \
+                b"raspberrypi,rpi-rtc" in compatible.read_bytes().split(b"\0"):
+            return rtc
+    raise ValueError("No se encontró el RTC integrado del CM5 con alarma disponible.")
+
+
 def usb_ids(path):
     return read_text(path / "idVendor"), read_text(path / "idProduct")
 
@@ -148,17 +157,18 @@ def run_checks(release, suspend, wake_seconds):
     results += hardware_checks()
     if not suspend or not all(ok for ok, _ in results):
         return results
-    rtc = Path("/sys/class/rtc/rtc0/wakealarm")
-    if read_text(rtc):
-        return results + [(False, "rtc0 ya tiene una alarma programada.")]
+    rtc = firmware_rtc()
+    device = Path("/dev", rtc.name)
+    if read_text(rtc / "wakealarm"):
+        return results + [(False, f"{rtc.name} ya tiene una alarma programada.")]
     cursor = journal_cursor()
     mediatek, ub500 = known_usb_devices()
-    alarm = command("rtcwake", "-d", "/dev/rtc0", "-m", "no", "-s", str(wake_seconds))
+    alarm = command("rtcwake", "-d", device, "-m", "no", "-s", str(wake_seconds))
     if alarm.returncode:
         return results + [(False, f"No se pudo programar el RTC: {alarm.stderr.strip()}")]
     request = command("systemctl", "suspend")
     if request.returncode:
-        command("rtcwake", "-d", "/dev/rtc0", "-m", "disable")
+        command("rtcwake", "-d", device, "-m", "disable")
         return results + [(False, f"systemctl suspend falló: {request.stderr.strip()}")]
     exited = wait_for(lambda: any("PM: suspend exit" in line for line in kernel_log(cursor)), wake_seconds + 120)
     log = kernel_log(cursor)

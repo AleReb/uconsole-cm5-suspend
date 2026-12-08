@@ -66,6 +66,14 @@ class FirmwareConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Inclusión circular"):
             self.installation.test_config()
 
+    def test_finds_cm5_rtc_when_an_external_rtc_is_first(self):
+        for index, compatible in enumerate((b"nxp,pcf85063a\0", b"raspberrypi,rpi-rtc\0")):
+            rtc = self.root / f"rtc{index}"
+            (rtc / "device/of_node").mkdir(parents=True)
+            (rtc / "wakealarm").touch()
+            (rtc / "device/of_node/compatible").write_bytes(compatible)
+        self.assertEqual(boot["firmware_rtc"](self.root), self.root / "rtc1")
+
     def test_dry_verification_does_not_approve_persistent_boot(self):
         self.installation.slot.mkdir()
         (self.installation.slot / ".kernel-release").write_text(self.installation.release)
