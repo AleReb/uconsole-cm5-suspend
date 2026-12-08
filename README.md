@@ -71,6 +71,21 @@ sudo journalctl -k -b --grep='PM: suspend (entry|exit)'
 
 Comprueba pantalla, teclado, NVMe, Wi-Fi y audio al volver. Después de validar la suspensión manual, puedes volver al kernel habitual, retirar la preparación con `sudo uconsole-suspend-boot remove` y volver a ejecutar `sudo ./install.sh --apply --buttons` para ensayar la asignación del botón. En ese modo, `systemctl status 'uconsole-suspend-button@*.service'` muestra si el servicio detectó el botón. La suspensión automática por inactividad se puede configurar después de verificar ambos ciclos.
 
+### Dejar el kernel como principal
+
+La instalación termina en el kernel de prueba, después de verificar el equipo. El cierre solo se permite desde un arranque en **modo botón**: el modo manual lleva `uconsole_suspend.manual=1` en su línea de comandos y, fijado como principal, dejaría el botón desactivado.
+
+```sh
+sudo uconsole-suspend-boot remove   # si hay preparado un arranque en modo manual
+sudo ./install.sh --apply --buttons --tryboot
+# Ya en el kernel de prueba:
+sudo ./install.sh --finalize
+```
+
+`--finalize` revisa la suspensión `deep`, el servicio del botón, que el servicio de audio de Rex esté omitido, el amplificador en reposo, el teclado, el Wi-Fi, el sistema raíz, la pantalla, la batería y la tarjeta de sonido. Después suspende el equipo 20 segundos con una alarma del RTC y repite las comprobaciones al despertar, incluidos los errores nuevos del kernel. Ignora los errores conocidos que aparecen en cada arranque: el Bluetooth MediaTek bloqueado por udev y el reintento de enumeración del UB500. Si todo pasa, añade el bloque de arranque a `config.txt`. El informe queda en `/var/log/uconsole-cm5-suspend/`. `sudo uconsole-suspend-boot verify --no-suspend` revisa lo mismo sin suspender.
+
+El kernel principal usa la copia de `cmdline.txt` hecha al preparar la prueba. Si cambias `cmdline.txt` después, vuelve a preparar y a verificar.
+
 ### Ensayos en Debian 13
 
 En el CM5 Rev 1.0 con arranque NVMe y EEPROM del 2 de diciembre de 2026, el registro confirmó dos ciclos `deep` con alarma RTC de 45 y 15 segundos. Entre la entrada y la salida registradas pasaron 49 y 20 segundos. Se oyó un chasquido en los parlantes durante los sondeos del RTC en ambos ensayos, incluido el segundo con `Speaker Switch` de ALSA apagado. Ambos ciclos registraron `Unbalanced IRQ 172 wake disable` en la reanudación del AXP228.

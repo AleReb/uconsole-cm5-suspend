@@ -8,11 +8,13 @@ backup_dir=
 package=
 buttons=()
 tryboot=false
+finalize=false
 while (($#)); do
     case $1 in
         --apply) apply=true; shift ;;
         --buttons) buttons=(--buttons); shift ;;
         --tryboot) tryboot=true; shift ;;
+        --finalize) finalize=true; shift ;;
         --backup-dir|--package)
             if (($# < 2)); then
                 echo "Falta la ruta para $1." >&2
@@ -22,8 +24,11 @@ while (($#)); do
             shift 2 ;;
         -h|--help)
             echo "Uso: $0 [--apply [--buttons] [--tryboot]] [--backup-dir RUTA] [--package ARCHIVO.deb]"
+            echo "     $0 --finalize"
             echo "Sin --apply comprueba el equipo y genera el respaldo. La prueba es manual por defecto."
             echo "--tryboot reinicia una sola vez con el kernel de prueba al terminar la preparación."
+            echo "--finalize, desde el kernel de prueba en modo botón, verifica el equipo con un ciclo de"
+            echo "suspensión de 20 s y, si todo está bien, lo deja como kernel principal."
             exit 0 ;;
         *) echo "Opción desconocida: $1" >&2; exit 2 ;;
     esac
@@ -42,6 +47,18 @@ package=$(realpath -- "$package")
 preflight=(./packaging/uconsole-suspend-preflight --package "$package")
 if [[ -n $backup_dir ]]; then
     preflight+=(--backup-dir "$backup_dir")
+fi
+if $finalize; then
+    if $apply || $tryboot; then
+        echo '--finalize se usa solo, desde el kernel de prueba.' >&2
+        exit 2
+    fi
+    if ((EUID != 0)); then
+        echo 'Usa sudo para verificar y fijar el kernel.' >&2
+        exit 1
+    fi
+    echo 'Guarda tu trabajo: el equipo se suspenderá unos 20 segundos.'
+    exec /usr/sbin/uconsole-suspend-boot finalize
 fi
 if $tryboot && ! $apply; then
     echo '--tryboot requiere --apply.' >&2

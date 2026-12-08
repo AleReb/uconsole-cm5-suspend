@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 BOOT_DIRECTORY = Path("/boot/firmware")
@@ -27,6 +28,110 @@ cmdline=/cmdline.txt
 auto_initramfs=0
 initramfs initramfs_2712 followkernel
 """
+
+
+REPORT_DIRECTORY = Path("/var/log/uconsole-cm5-suspend")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+CMDLINE = Path("/proc/cmdline")
+KEYBOARDS = {"feed:0000", "1eaf:0024", "1eaf:0003"}
+REX_AUDIO_UNIT = "clockworkpi-audio-patch.service"
+# Kernel errors seen on every boot of this hardware that do not come from suspend.
+KNOWN_ERRORS = (
+    re.compile(r"Bluetooth: hci\d+: (urb \S+ failed to resubmit|Opcode 0x0c03 failed)"),  # MediaTek BT, blocked by udev
+    re.compile(r"usb \S+: device descriptor read/64, error -32"),  # UB500 enumeration retry
+)
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def command(*args, timeout=60):
+    return subprocess.run(args, text=True, capture_output=True, timeout=timeout)
+
+
+def unexpected_errors(lines):
+    return [line for line in lines if line and not any(p.search(line) for p in KNOWN_ERRORS)]
+
+
+def journal_cursor():
+    import json
+    output = command("journalctl", "-k", "-n", "1", "-o", "json", "--output-fields=__CURSOR").stdout
+    return json.loads(output.splitlines()[-1])["__CURSOR"]
+
+
+def kernel_log(cursor, priority=None):
+    args = ["journalctl", "-k", "-o", "cat", f"--after-cursor={cursor}"]
+    if priority:
+        args += ["-p", priority]
+    return command(*args).stdout.splitlines()
+
+
+def hardware_checks():
+    usb = set()
+    for device in Path("/sys/bus/usb/devices").iterdir():
+        ids = read_text(device / "idVendor"), read_text(device / "idProduct")
+        if all(ids):
+            usb.add(":".join(ids))
+    wireless = [p.parent.name for p in Path("/sys/class/net").glob("*/wireless")]
+    root = command("findmnt", "-n", "-o", "SOURCE,OPTIONS", "/").stdout.split()
+    panel = [read_text(p) for p in Path("/sys/class/backlight").glob("*/bl_power")]
+    return [
+        (bool(usb & KEYBOARDS), "Teclado interno del uConsole presente."),
+        (bool(wireless), f"Interfaz Wi-Fi presente: {', '.join(wireless) or 'ninguna'}."),
+        (len(root) == 2 and "rw" in root[1].split(","), f"Sistema raíz montado en lectura y escritura: {root[0] if root else '?'}."),
+        (panel == ["0"], "Luz de la pantalla encendida."),
+        (Path("/sys/class/power_supply/axp20x-battery").is_dir(), "Batería del AXP228 visible."),
+        (Path("/proc/asound/uConsole").exists(), "Tarjeta de sonido uConsole presente."),
+    ]
+
+
+def wait_for(check, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(1)
+    return check()
+
+
+def run_checks(release, suspend, wake_seconds):
+    results = []
+    states = read_text("/sys/power/state").split()
+    results.append(("mem" in states and "[deep]" in read_text("/sys/power/mem_sleep"), "Suspensión mem en modo deep disponible."))
+    buttons = "uconsole_suspend.manual" not in read_text(CMDLINE)
+    results.append((buttons, "Arranque en modo botón (sin uconsole_suspend.manual)."))
+    service = command("systemctl", "is-active", "uconsole-suspend-button@*.service").stdout.split()
+    results.append(("active" in service, "Servicio del botón activo."))
+    if Path("/etc/systemd/system", REX_AUDIO_UNIT).is_file() or Path("/usr/lib/systemd/system", REX_AUDIO_UNIT).is_file():
+        state = command("systemctl", "is-active", REX_AUDIO_UNIT).stdout.strip()
+        results.append((state != "active", f"Servicio de audio de Rex omitido ({state})."))
+    if shutil.which("pinctrl") and read_text("/proc/asound/uConsole/pcm0p/sub0/status") == "closed":
+        pin = command("pinctrl", "get", "11").stdout.strip()
+        results.append(("| lo" in pin, f"Amplificador apagado sin audio: {pin}"))
+    results += hardware_checks()
+    if not suspend:
+        return results
+    cursor = journal_cursor()
+    command("rtcwake", "-m", "no", "-s", str(wake_seconds))
+    command("systemctl", "suspend")
+    exited = wait_for(lambda: any("PM: suspend exit" in line for line in kernel_log(cursor)), wake_seconds + 120)
+    log = kernel_log(cursor)
+    results.append((any("PM: suspend entry (deep)" in line for line in log), "Entró en suspensión deep."))
+    results.append((exited, f"Reanudó tras la alarma del RTC ({wake_seconds} s)."))
+    if exited:
+        wait_for(lambda: all(ok for ok, _ in hardware_checks()), 30)
+        results += [(ok, f"Tras reanudar: {text}") for ok, text in hardware_checks()]
+        errors = unexpected_errors(kernel_log(cursor, "err"))
+        results.append((not errors, "Sin errores nuevos del kernel tras reanudar." if not errors
+                        else "Errores del kernel tras reanudar: " + " | ".join(errors[:5])))
+        warnings = sum("Unbalanced IRQ" in line for line in log)
+        if warnings:
+            results.append((True, f"Aviso conocido Unbalanced IRQ ({warnings}); lo corrige el parche 0021."))
+    return results
 
 
 def atomic_write(path, content):
@@ -104,10 +209,36 @@ class BootInstallation:
         os.sync()
         print('Arranque de prueba preparado. Para probarlo usa sudo reboot "0 tryboot".')
 
+    def verify(self, suspend=True, wake_seconds=20):
+        if not self.owned_slot() or os.uname().release != self.release:
+            raise ValueError("Arranca primero con el kernel de prueba: sudo reboot '0 tryboot'.")
+        results = run_checks(self.release, suspend, wake_seconds)
+        report = "\n".join(f"{'OK' if ok else 'ERROR'} {text}" for ok, text in results)
+        REPORT_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        (REPORT_DIRECTORY / f"verify-{stamp}.txt").write_text(report + "\n")
+        print(report)
+        marker = self.slot / ".verified"
+        if not all(ok for ok, _ in results):
+            marker.unlink(missing_ok=True)
+            raise ValueError(f"La verificación falló. Informe en {REPORT_DIRECTORY}/verify-{stamp}.txt")
+        atomic_write(marker, f"{self.release}\n{read_text(BOOT_ID)}\n{stamp}\n")
+        print("Verificación correcta.")
+
+    def finalize(self):
+        self.verify()
+        self.enable()
+
     def enable(self):
         self.test_config()
         if not self.owned_slot() or os.uname().release != self.release:
             raise ValueError("Arranca primero con el kernel de prueba y verifica que funcione.")
+        if read_text(self.slot / ".mode") != "buttons" or "uconsole_suspend.manual" in read_text(CMDLINE):
+            raise ValueError("El arranque de prueba está en modo manual y dejaría el botón desactivado. "
+                             "Prepara la prueba con --buttons y verifícala antes de fijar el kernel.")
+        verified = read_text(self.slot / ".verified").splitlines()
+        if verified[:2] != [self.release, read_text(BOOT_ID)]:
+            raise ValueError("Falta una verificación correcta en este arranque. Ejecuta finalize.")
         config = self.config.read_bytes().decode("utf-8")
         if ENABLE not in config:
             if BEGIN in config or END in config:
@@ -138,10 +269,11 @@ class BootInstallation:
 
 def main():
     parser = argparse.ArgumentParser(description="Gestiona el arranque de prueba del uConsole CM5.")
-    parser.add_argument("action", choices=("stage", "enable", "disable", "remove"))
+    parser.add_argument("action", choices=("stage", "verify", "finalize", "enable", "disable", "remove"))
     parser.add_argument("--buttons", action="store_true", help="activa el servicio del botón en el kernel de prueba")
     parser.add_argument("--backup-dir", type=Path)
     parser.add_argument("--verified-backup", type=Path)
+    parser.add_argument("--no-suspend", action="store_true", help="verify sin el ciclo de suspensión")
     args = parser.parse_args()
     action = args.action
     try:
@@ -170,6 +302,8 @@ def main():
                     command.extend(("--backup-dir", str(args.backup_dir)))
                 subprocess.run(command, check=True)
                 installation.stage(buttons=args.buttons)
+            elif action == "verify":
+                installation.verify(suspend=not args.no_suspend)
             else:
                 getattr(installation, action)()
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
