@@ -1,0 +1,262 @@
+diff --git a/arch/arm/boot/dts/overlays/clockworkpi-uconsole-cm5-overlay.dts b/arch/arm/boot/dts/overlays/clockworkpi-uconsole-cm5-overlay.dts
+index 5e6fa17..0c4e22b 100644
+--- a/arch/arm/boot/dts/overlays/clockworkpi-uconsole-cm5-overlay.dts
++++ b/arch/arm/boot/dts/overlays/clockworkpi-uconsole-cm5-overlay.dts
+@@ -273,4 +273,11 @@
+ 			};
+ 		};
+ 	};
++	fragment@8 {
++		target = <&rpi_rtc>;
++		__overlay__ {
++			uconsole,pek-poll-pmic = <&axp22x>;
++			uconsole,pek-poll-seconds = <5>;
++		};
++	};
+ };
+diff --git a/drivers/firmware/psci/psci.c b/drivers/firmware/psci/psci.c
+index b426e1c..bcac7ab 100644
+--- a/drivers/firmware/psci/psci.c
++++ b/drivers/firmware/psci/psci.c
+@@ -20,6 +20,7 @@
+ #include <linux/slab.h>
+ #include <linux/suspend.h>
+ 
++#include <soc/bcm2835/raspberrypi-firmware.h>
+ #include <uapi/linux/psci.h>
+ 
+ #include <asm/cpuidle.h>
+@@ -562,6 +563,9 @@ static const struct platform_suspend_ops psci_suspend_ops = {
+ 	.valid          = suspend_valid_only_mem,
+ 	.enter          = psci_system_suspend_enter,
+ 	.begin          = psci_system_suspend_begin,
++#if IS_BUILTIN(CONFIG_RTC_DRV_RPI) && IS_BUILTIN(CONFIG_MFD_AXP20X_I2C) && defined(CONFIG_SUSPEND)
++	.suspend_again  = rpi_rtc_suspend_again,
++#endif
+ };
+ 
+ static void __init psci_init_system_reset2(void)
+diff --git a/drivers/rtc/rtc-rpi.c b/drivers/rtc/rtc-rpi.c
+index 36bae15..62cb985 100644
+--- a/drivers/rtc/rtc-rpi.c
++++ b/drivers/rtc/rtc-rpi.c
+@@ -10,6 +10,11 @@
+  * Copyright (c) 2023, Raspberry Pi Ltd.
+  */
+ 
++#include <linux/i2c.h>
++#include <linux/interrupt.h>
++#include <linux/mfd/axp20x.h>
++#include <linux/regmap.h>
++#include <linux/suspend.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/rtc.h>
+@@ -271,10 +276,185 @@ static int rpi_rtc_probe(struct platform_device *pdev)
+ 	return devm_rtc_register_device(vrtc->rtc);
+ }
+ 
++#if IS_BUILTIN(CONFIG_RTC_DRV_RPI) && IS_BUILTIN(CONFIG_MFD_AXP20X_I2C) && defined(CONFIG_SUSPEND)
++static int pek_poll_seconds = -1;
++module_param(pek_poll_seconds, int, 0644);
++
++/* These references live from the first poll alarm to normal resume. */
++static u32 poll_seconds;
++static time64_t poll_deadline;
++static struct rtc_wkalrm saved_alarm;
++static struct device *poll_rtc;
++static struct i2c_client *poll_pmic;
++
++static int set_poll_alarm(struct device *dev)
++{
++	time64_t now, next;
++	struct rtc_wkalrm alarm = { .enabled = 1 };
++	int ret = rpi_rtc_read_time(dev, &alarm.time);
++
++	if (ret)
++		return ret;
++	now = rtc_tm_to_time64(&alarm.time);
++	next = now + poll_seconds;
++	if (saved_alarm.enabled)
++		next = min(next, rtc_tm_to_time64(&saved_alarm.time));
++	if (next <= now)
++		return -ETIME;
++	if (next > U32_MAX)
++		return -ERANGE;
++	rtc_time64_to_tm(next, &alarm.time);
++	ret = rpi_rtc_set_alarm(dev, &alarm);
++	if (!ret)
++		poll_deadline = next;
++	return ret;
++}
++
++static int restore_poll_alarm(struct device *dev)
++{
++	struct rpi_rtc_data *vrtc = dev_get_drvdata(dev);
++	struct rtc_time now;
++	int ret, clear;
++
++	if (saved_alarm.enabled) {
++		ret = rpi_rtc_read_time(dev, &now);
++		if (ret || rtc_tm_to_time64(&now) <
++			   rtc_tm_to_time64(&saved_alarm.time))
++			return rpi_rtc_set_alarm(dev, &saved_alarm);
++
++	}
++
++	ret = rpi_rtc_alarm_irq_enable(dev, 0);
++	clear = rpi_rtc_alarm_clear_pending(dev);
++	if (saved_alarm.enabled)
++		rtc_update_irq(vrtc->rtc, 1, RTC_AF);
++	return ret ?: clear;
++}
++
++static int rpi_rtc_suspend(struct device *dev)
++{
++	struct device_node *np;
++	struct i2c_client *client;
++	int ret;
++
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return 0;
++	poll_seconds = 0;
++	if (pek_poll_seconds >= 0)
++		poll_seconds = pek_poll_seconds;
++	else
++		of_property_read_u32(dev->of_node, "uconsole,pek-poll-seconds",
++				     &poll_seconds);
++	if (!poll_seconds)
++		return 0;
++	np = of_parse_phandle(dev->of_node, "uconsole,pek-poll-pmic", 0);
++	if (!np)
++		return 0;
++	client = of_find_i2c_device_by_node(np);
++	of_node_put(np);
++	if (!client)
++		return -ENODEV;
++	saved_alarm = (struct rtc_wkalrm) {};
++	ret = rpi_rtc_read_alarm(dev, &saved_alarm);
++	if (ret)
++		goto put;
++	if (rpi_rtc_alarm_pending(dev)) {
++		ret = -EBUSY;
++		goto put;
++	}
++	if (!dev_get_regmap(&client->dev, NULL) || client->irq <= 0) {
++		ret = -ENODEV;
++		goto put;
++	}
++	/* Keep regmap-irq from acknowledging PEK before suspend_again. */
++	disable_irq(client->irq);
++	ret = set_poll_alarm(dev);
++	if (ret) {
++		if (ret != -ETIME)
++			restore_poll_alarm(dev);
++		enable_irq(client->irq);
++		goto put;
++	}
++	poll_rtc = dev;
++	poll_pmic = client;
++	return 0;
++put:
++	put_device(&client->dev);
++	return ret;
++}
++
++bool rpi_rtc_suspend_again(void)
++{
++	struct rpi_rtc_data *vrtc;
++	unsigned int status;
++	u32 pending[2] = { RTC_ALARM_PENDING };
++	int ret;
++
++	if (!poll_rtc)
++		return false;
++	vrtc = dev_get_drvdata(poll_rtc);
++	ret = rpi_firmware_property(vrtc->fw, RPI_FIRMWARE_GET_RTC_REG,
++				    pending, sizeof(pending));
++	if (ret) {
++		dev_info(poll_rtc, "PEK poll stopped: RTC pending read error %d\n",
++			 ret);
++		return false;
++	}
++	/* Firmware can report no pending alarm after an RTC wake. */
++	if (!(pending[1] & 1)) {
++		struct rtc_time now;
++
++		ret = rpi_rtc_read_time(poll_rtc, &now);
++		if (ret) {
++			dev_info(poll_rtc, "PEK poll stopped: RTC time read error %d\n",
++				 ret);
++			return false;
++		}
++		if (rtc_tm_to_time64(&now) < poll_deadline) {
++			dev_dbg(poll_rtc, "PEK poll stopped: woke before RTC alarm\n");
++			return false;
++		}
++	}
++	ret = regmap_read(dev_get_regmap(&poll_pmic->dev, NULL),
++			  AXP20X_IRQ3_STATE, &status);
++	if (ret) {
++		dev_info(poll_rtc, "PEK poll stopped: AXP228 read error %d\n", ret);
++		return false;
++	}
++	if (status & GENMASK(1, 0)) {
++		dev_info(poll_rtc, "AXP228 power button pressed, resuming system\n");
++		return false;
++	}
++	if (pm_wakeup_pending()) {
++		dev_info(poll_rtc, "PEK poll stopped: kernel wakeup pending\n");
++		return false;
++	}
++	ret = set_poll_alarm(poll_rtc);
++	if (ret == -ETIME)
++		dev_info(poll_rtc, "PEK poll stopped: saved RTC alarm due\n");
++	else if (ret)
++		dev_info(poll_rtc, "PEK poll stopped: RTC rearm error %d\n", ret);
++	return !ret;
++}
++#else
++#define rpi_rtc_suspend NULL
++#endif
++
+ static int rpi_rtc_resume(struct device *dev)
+ {
+ 	struct rpi_rtc_data *vrtc = dev_get_drvdata(dev);
+ 
++#if IS_BUILTIN(CONFIG_RTC_DRV_RPI) && IS_BUILTIN(CONFIG_MFD_AXP20X_I2C) && defined(CONFIG_SUSPEND)
++	if (dev == poll_rtc) {
++		int ret = restore_poll_alarm(dev);
++
++		enable_irq(poll_pmic->irq);
++		put_device(&poll_pmic->dev);
++		poll_pmic = NULL;
++		poll_rtc = NULL;
++		return ret;
++	}
++#endif
+ 	if (!rpi_rtc_alarm_pending(dev))
+ 		return 0;
+ 
+@@ -284,7 +464,7 @@ static int rpi_rtc_resume(struct device *dev)
+ 	return 0;
+ }
+ 
+-static DEFINE_SIMPLE_DEV_PM_OPS(rpi_rtc_pm_ops, NULL, rpi_rtc_resume);
++static DEFINE_SIMPLE_DEV_PM_OPS(rpi_rtc_pm_ops, rpi_rtc_suspend, rpi_rtc_resume);
+ 
+ static const struct of_device_id rpi_rtc_dt_match[] = {
+ 	{ .compatible = "raspberrypi,rpi-rtc"},
+diff --git a/include/soc/bcm2835/raspberrypi-firmware.h b/include/soc/bcm2835/raspberrypi-firmware.h
+index 204c461..b4b1e81 100644
+--- a/include/soc/bcm2835/raspberrypi-firmware.h
++++ b/include/soc/bcm2835/raspberrypi-firmware.h
+@@ -277,4 +277,8 @@ static inline struct rpi_firmware *devm_rpi_firmware_get(struct device *dev,
+ }
+ #endif
+ 
++#if IS_BUILTIN(CONFIG_RTC_DRV_RPI) && IS_BUILTIN(CONFIG_MFD_AXP20X_I2C) && defined(CONFIG_SUSPEND)
++bool rpi_rtc_suspend_again(void);
++#endif
++
+ #endif /* __SOC_RASPBERRY_FIRMWARE_H__ */

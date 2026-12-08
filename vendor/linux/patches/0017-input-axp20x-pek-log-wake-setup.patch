@@ -1,0 +1,33 @@
+Subject: Input: axp20x-pek: Log IRQ wake setup
+
+Report the result of wake setup during suspend when PM debugging is enabled.
+
+diff --git a/drivers/input/misc/axp20x-pek.c b/drivers/input/misc/axp20x-pek.c
+--- a/drivers/input/misc/axp20x-pek.c
++++ b/drivers/input/misc/axp20x-pek.c
+@@ -541,17 +541,21 @@
+ static int axp20x_pek_suspend(struct device *dev)
+ {
+ 	struct axp20x_pek *axp20x_pek = dev_get_drvdata(dev);
+-	int i;
++	int i, ret;
+ 
+ 	/*
+ 	 * As nested threaded IRQs are not automatically disabled during
+ 	 * suspend, we must explicitly disable non-wakeup IRQs.
+ 	 */
+ 	for (i = 0; i < axp20x_pek->nr_irqs; i++) {
+-		if (device_may_wakeup(dev))
+-			enable_irq_wake(axp20x_pek->irqs[i]);
+-		else
++		if (device_may_wakeup(dev)) {
++			ret = enable_irq_wake(axp20x_pek->irqs[i]);
++			if (IS_ENABLED(CONFIG_PM_DEBUG))
++				dev_info(dev, "IRQ %d wake setup: %d\n",
++					 axp20x_pek->irqs[i], ret);
++		} else {
+ 			disable_irq(axp20x_pek->irqs[i]);
++		}
+ 	}
+ 
+ 	return 0;

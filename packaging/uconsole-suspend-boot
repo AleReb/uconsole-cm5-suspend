@@ -1,0 +1,154 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-only
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+BOOT_DIRECTORY = Path("/boot/firmware")
+PACKAGE_DIRECTORY = Path("/usr/lib/uconsole-cm5-suspend")
+DEVICE_TREE = Path("/proc/device-tree")
+BOOT_SLOT = "uconsole-suspend"
+TRYBOOT = f"# Managed by uconsole-cm5-suspend\ninclude config.txt\n[all]\ninclude {BOOT_SLOT}/boot.txt\n"
+BEGIN = "# BEGIN uconsole-cm5-suspend"
+END = "# END uconsole-cm5-suspend"
+ENABLE = f"{BEGIN}\n[all]\ninclude {BOOT_SLOT}/boot.txt\n{END}\n"
+BOOT_SETTINGS = f"""[all]
+os_prefix={BOOT_SLOT}/
+overlay_prefix=overlays/
+kernel=kernel_2712.img
+armstub={BOOT_SLOT}/bl31-cm5.bin
+cmdline=/cmdline.txt
+auto_initramfs=0
+initramfs initramfs_2712 followkernel
+"""
+
+
+def atomic_write(path, content):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(content.encode("utf-8"))
+            output.flush()
+            os.fsync(output.fileno())
+            if path.exists():
+                os.chmod(temporary, path.stat().st_mode & 0o777)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+class BootInstallation:
+    def __init__(self, boot, package):
+        self.boot = boot
+        self.package = package
+        self.config = boot / "config.txt"
+        self.tryboot = boot / "tryboot.txt"
+        self.slot = boot / BOOT_SLOT
+        self.release = (package / "kernel-release").read_text().strip()
+
+    def test_config(self):
+        config = self.config.read_bytes().decode("utf-8")
+        if not re.search(r"^\s*dtoverlay\s*=\s*clockworkpi-uconsole-cm5(?:[\s,#]|$)", config, re.M):
+            raise ValueError("config.txt debe cargar el overlay clockworkpi-uconsole-cm5.")
+        for cmdline in re.findall(r"^\s*cmdline\s*=\s*([^#\r\n]+)", config, re.M):
+            if cmdline.strip() not in ("cmdline.txt", "/cmdline.txt"):
+                raise ValueError("Solo se admite el archivo de parámetros cmdline.txt en el arranque de prueba.")
+        if not (self.boot / "cmdline.txt").is_file():
+            raise ValueError("Falta cmdline.txt en la partición de arranque.")
+        if any((self.boot / name).exists() for name in ("autoboot.txt", "boot.img", "tryboot.img")):
+            raise ValueError("El arranque A/B por partición y las imágenes de arranque firmadas requieren configuración manual.")
+        if self.tryboot.exists() and self.tryboot.read_text() != TRYBOOT:
+            raise ValueError("Ya existe un tryboot.txt ajeno al paquete.")
+
+    def owned_slot(self):
+        marker = self.slot / ".kernel-release"
+        return marker.is_file() and marker.read_text().strip() == self.release
+
+    def stage(self):
+        self.test_config()
+        if self.slot.exists():
+            if not self.owned_slot():
+                raise ValueError(f"Ya existe {self.slot} y pertenece a otra instalación.")
+        else:
+            subprocess.run(["depmod", "-a", self.release], check=True)
+            with tempfile.TemporaryDirectory(prefix=".uconsole-suspend-", dir=self.boot) as temporary:
+                slot = Path(temporary) / BOOT_SLOT
+                shutil.copytree(self.package / "firmware", slot, copy_function=shutil.copyfile)
+                overlays = slot / "overlays"
+                for overlay in (self.boot / "overlays").glob("*.dtbo"):
+                    if not (overlays / overlay.name).exists():
+                        shutil.copyfile(overlay, overlays / overlay.name)
+                subprocess.run(["mkinitramfs", "-o", slot / "initramfs_2712", self.release], check=True)
+                atomic_write(slot / "boot.txt", BOOT_SETTINGS)
+                atomic_write(slot / ".kernel-release", self.release + "\n")
+                slot.rename(self.slot)
+        if not self.tryboot.exists():
+            atomic_write(self.tryboot, TRYBOOT)
+        os.sync()
+        print('Arranque de prueba preparado. Para probarlo usa sudo reboot "0 tryboot".')
+
+    def enable(self):
+        self.test_config()
+        if not self.owned_slot() or os.uname().release != self.release:
+            raise ValueError("Arranca primero con el kernel de prueba y verifica que funcione.")
+        config = self.config.read_bytes().decode("utf-8")
+        if ENABLE not in config:
+            if BEGIN in config or END in config:
+                raise ValueError("El bloque de arranque fue editado. Revísalo en config.txt.")
+            atomic_write(self.config, config + "\n" + ENABLE)
+        os.sync()
+        print("El kernel experimental quedó seleccionado para el arranque normal.")
+
+    def disable(self):
+        config = self.config.read_bytes().decode("utf-8")
+        if "\n" + ENABLE in config:
+            atomic_write(self.config, config.replace("\n" + ENABLE, "", 1))
+            os.sync()
+        elif BEGIN in config or END in config:
+            raise ValueError("El bloque de arranque fue editado. Retíralo manualmente de config.txt.")
+        print("El arranque normal usará la configuración anterior al reiniciar.")
+
+    def remove(self):
+        if os.uname().release == self.release:
+            raise ValueError("Ejecuta disable y reinicia con el kernel anterior antes de retirar el paquete.")
+        self.disable()
+        if self.tryboot.exists() and self.tryboot.read_text() == TRYBOOT:
+            self.tryboot.unlink()
+        if self.owned_slot():
+            shutil.rmtree(self.slot)
+        os.sync()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Gestiona el arranque de prueba del uConsole CM5.")
+    parser.add_argument("action", choices=("stage", "enable", "disable", "remove"))
+    action = parser.parse_args().action
+    try:
+        if os.geteuid() != 0:
+            raise ValueError("Ejecuta este comando con sudo.")
+        if not BOOT_DIRECTORY.is_mount():
+            raise ValueError(f"Monta primero la partición de arranque en {BOOT_DIRECTORY}.")
+        if action == "stage":
+            compatible = (DEVICE_TREE / "compatible").read_bytes().split(b"\0")
+            if not any(model in compatible for model in (
+                b"raspberrypi,5-compute-module", b"raspberrypi,5-compute-module-lite",
+            )):
+                raise ValueError("Este paquete requiere un Raspberry Pi Compute Module 5.")
+            supported = DEVICE_TREE / "chosen/bootloader/suspend-to-ram"
+            if not supported.is_file() or int.from_bytes(supported.read_bytes(), "big") != 1:
+                raise ValueError("El bootloader activo debe anunciar suspend-to-ram=1.")
+        with open("/run/lock/uconsole-cm5-suspend.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            getattr(BootInstallation(BOOT_DIRECTORY, PACKAGE_DIRECTORY), action)()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

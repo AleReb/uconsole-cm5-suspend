@@ -1,0 +1,53 @@
+Subject: gpio: brcmstb: Preserve wake detection across suspend_again
+
+When the platform requests another suspend, the PM core repeats the
+late and noirq phases. Clearing suspended in resume_noirq makes the next
+suspend_noirq report -EBUSY even when no GPIO wake event occurred.
+
+Clear the flag in the regular resume callback, paired with the suspend
+callback that arms it. The bank IRQ handler can still clear the flag
+when it reports a wake event during the polling cycle.
+
+diff --git a/drivers/gpio/gpio-brcmstb.c b/drivers/gpio/gpio-brcmstb.c
+index 002444d..e301086 100644
+--- a/drivers/gpio/gpio-brcmstb.c
++++ b/drivers/gpio/gpio-brcmstb.c
+@@ -599,7 +599,7 @@ static int brcmstb_gpio_suspend_noirq(struct device *dev)
+ 	return 0;
+ }
+ 
+-static int brcmstb_gpio_resume(struct device *dev)
++static int brcmstb_gpio_resume_noirq(struct device *dev)
+ {
+ 	struct brcmstb_gpio_priv *priv = dev_get_drvdata(dev);
+ 	struct brcmstb_gpio_bank *bank;
+@@ -607,8 +607,6 @@ static int brcmstb_gpio_resume(struct device *dev)
+ 	if (priv->parent_wake_irq)
+ 		disable_irq(priv->parent_irq);
+ 
+-	priv->suspended = false;
+-
+ 	list_for_each_entry(bank, &priv->bank_list, node)
+ 		brcmstb_gpio_bank_restore(priv, bank);
+ 
+@@ -618,9 +616,18 @@ static int brcmstb_gpio_resume(struct device *dev)
+ 	return 0;
+ }
+ 
++static int brcmstb_gpio_resume(struct device *dev)
++{
++	struct brcmstb_gpio_priv *priv = dev_get_drvdata(dev);
++
++	priv->suspended = false;
++
++	return 0;
++}
++
+ static const struct dev_pm_ops brcmstb_gpio_pm_ops = {
+-	SYSTEM_SLEEP_PM_OPS(brcmstb_gpio_suspend, NULL)
+-	NOIRQ_SYSTEM_SLEEP_PM_OPS(brcmstb_gpio_suspend_noirq, brcmstb_gpio_resume)
++	SYSTEM_SLEEP_PM_OPS(brcmstb_gpio_suspend, brcmstb_gpio_resume)
++	NOIRQ_SYSTEM_SLEEP_PM_OPS(brcmstb_gpio_suspend_noirq, brcmstb_gpio_resume_noirq)
+ };
+ 
+ static int brcmstb_gpio_probe(struct platform_device *pdev)

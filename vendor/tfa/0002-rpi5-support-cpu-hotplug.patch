@@ -1,0 +1,185 @@
+From ec04a46d5c60e068a23a9d112e141053f029c169 Mon Sep 17 00:00:00 2001
+From: Dom Cobley <popcornmix@gmail.com>
+Date: Tue, 1 Dec 2026 14:20:26 +0000
+Subject: [PATCH] rpi5: Support CPU hotplug
+
+PSCI CPU_OFF powered the core down with CORE_PWRDN_EN + wfi, but nothing
+powers it back up short of a system reset, so CPU_ON then failed and
+Linux reported "CPUn: failed to come online". This breaks CPU hotplug
+and hibernation, which takes the secondaries offline.
+
+Park a CPU that is turned off in the hold pen instead, with the MMU off,
+and let CPU_ON release it from there as on cold boot. The core cleans
+its L1 and L2 on entry, so its dirty lines are in L3 for CPU0's clean
+before S3. The hold entry is set to WAIT from pwr_domain_off, before
+PSCI reports the CPU as off, so an immediate CPU_ON can't be lost.
+
+The VC only enters S3 once all cores are powered down, so before
+requesting it ask the parked secondaries to power down and wait for them
+to acknowledge.
+
+Signed-off-by: Dom Cobley <popcornmix@gmail.com>
+---
+ plat/rpi/rpi5/aarch64/plat_helpers.S | 34 ++++++++++++++++++-
+ plat/rpi/rpi5/include/platform_def.h |  2 ++
+ plat/rpi/rpi5/rpi5_pm.c              | 50 ++++++++++++++++++++++++++++
+ 3 files changed, 85 insertions(+), 1 deletion(-)
+
+diff --git a/plat/rpi/rpi5/aarch64/plat_helpers.S b/plat/rpi/rpi5/aarch64/plat_helpers.S
+index 48ea25fe780..a26119df3a4 100644
+--- a/plat/rpi/rpi5/aarch64/plat_helpers.S
++++ b/plat/rpi/rpi5/aarch64/plat_helpers.S
+@@ -29,6 +29,7 @@
+ 	.globl	plat_rpi5_calc_core_pos
+ 	.globl	plat_secondary_cold_boot_setup
+ 	.globl	plat_rpi_get_model
++	.globl	plat_rpi5_hold_poll
+ 
+ 	/* -----------------------------------------------------
+ 	 *  unsigned int plat_my_core_pos(void)
+@@ -95,11 +96,31 @@ func plat_wait_for_warm_boot
+ 	 */
+ 	mov	x1, PLAT_RPI3_TM_HOLD_STATE_WAIT
+ 	str	x1,[x0]
++	b	poll_mailbox
++endfunc plat_wait_for_warm_boot
++
++	/* As plat_wait_for_warm_boot, for a hold entry already set to WAIT */
++func plat_rpi5_hold_poll
++	/*
++	 * Push this core's dirty lines out to L3 now, while CPU0 can still
++	 * clean them to DRAM before S3: nothing else does for a parked core.
++	 */
++	mov	x0, #DCCISW
++	bl	dcsw_op_level1
++	mov	x0, #DCCISW
++	bl	dcsw_op_level2
++
++	bl	plat_my_core_pos
++	lsl	x0, x0, #3
++	mov_imm	x2, PLAT_RPI3_TM_HOLD_BASE
++	add	x0, x0, x2
+ 
+ 	/* Wait until we have a go */
+ poll_mailbox:
+ 	wfe
+ 	ldr	x1, [x0]
++	cmp	x1, PLAT_RPI5_TM_HOLD_STATE_PWRDN
++	beq	hold_pwrdn
+ 	cmp	x1, PLAT_RPI3_TM_HOLD_STATE_GO
+ 	bne	poll_mailbox
+ 
+@@ -107,7 +128,18 @@ poll_mailbox:
+ 	mov_imm	x0, PLAT_RPI3_TM_ENTRYPOINT
+ 	ldr	x1, [x0]
+ 	br	x1
+-endfunc plat_wait_for_warm_boot
++
++	/* System suspend needs every core powered down */
++hold_pwrdn:
++	mov	x1, PLAT_RPI5_TM_HOLD_STATE_PWRDN_ACK
++	str	x1, [x0]
++	dsb	sy
++	mov	x1, #CORTEX_A76_CORE_PWRDN_EN_MASK
++	msr	CORTEX_A76_CPUPWRCTLR_EL1, x1
++	isb
++1:	wfi
++	b	1b
++endfunc plat_rpi5_hold_poll
+ 
+ 	/* -----------------------------------------------------
+ 	 * void plat_secondary_cold_boot_setup (void);
+diff --git a/plat/rpi/rpi5/include/platform_def.h b/plat/rpi/rpi5/include/platform_def.h
+index 55513361e76..f50e98a2850 100644
+--- a/plat/rpi/rpi5/include/platform_def.h
++++ b/plat/rpi/rpi5/include/platform_def.h
+@@ -94,6 +94,8 @@
+ #define PLAT_RPI3_TM_HOLD_STATE_WAIT	ULL(0)
+ #define PLAT_RPI3_TM_HOLD_STATE_GO	ULL(1)
+ #define PLAT_RPI3_TM_HOLD_STATE_BSP_OFF	ULL(2)
++#define PLAT_RPI5_TM_HOLD_STATE_PWRDN	ULL(3)
++#define PLAT_RPI5_TM_HOLD_STATE_PWRDN_ACK	ULL(4)
+ 
+ /*
+  * BL31 specific defines.
+diff --git a/plat/rpi/rpi5/rpi5_pm.c b/plat/rpi/rpi5/rpi5_pm.c
+index e3fe0eec3a2..7a89da5af56 100644
+--- a/plat/rpi/rpi5/rpi5_pm.c
++++ b/plat/rpi/rpi5/rpi5_pm.c
+@@ -127,6 +127,16 @@ static void rpi5_cpu_standby(plat_local_state_t cpu_state)
+ 
+ static void rpi5_pwr_domain_off(const psci_power_state_t *target_state)
+ {
++	uintptr_t hold_base = PLAT_RPI3_TM_HOLD_BASE +
++		plat_my_core_pos() * PLAT_RPI3_TM_HOLD_ENTRY_SIZE;
++
++	/*
++	 * Arm the hold entry before PSCI reports this CPU as off, so a
++	 * CPU_ON that follows straight away can't be overwritten.
++	 */
++	mmio_write_64(hold_base, PLAT_RPI3_TM_HOLD_STATE_WAIT);
++	dsb();
++
+ 	gicv2_cpuif_disable();
+ }
+ 
+@@ -192,12 +202,51 @@ static bool rpi5_is_system_suspend(const psci_power_state_t *target_state)
+ 		PLAT_LOCAL_STATE_OFF;
+ }
+ 
++void __dead2 plat_rpi5_hold_poll(void);
++
++/* The VC only enters S3 once every core is powered down */
++static void rpi5_pwrdn_held_cpus(void)
++{
++	unsigned int pos;
++	int timeout;
++
++	for (pos = 1; pos < PLATFORM_CORE_COUNT; pos++) {
++		uintptr_t hold = PLAT_RPI3_TM_HOLD_BASE +
++			pos * PLAT_RPI3_TM_HOLD_ENTRY_SIZE;
++
++		if (mmio_read_64(hold) != PLAT_RPI3_TM_HOLD_STATE_WAIT)
++			continue;
++		mmio_write_64(hold, PLAT_RPI5_TM_HOLD_STATE_PWRDN);
++		dsb();
++		sev();
++		for (timeout = 1000000; timeout > 0; timeout--) {
++			if (mmio_read_64(hold) ==
++			    PLAT_RPI5_TM_HOLD_STATE_PWRDN_ACK)
++				break;
++		}
++		if (timeout == 0)
++			WARN("rpi5: CPU%u did not power down\n", pos);
++	}
++}
++
+ static void __dead2 rpi5_pwr_down_wfi(
+ 		const psci_power_state_t *target_state)
+ {
+ 	uintptr_t hold_base = PLAT_RPI3_TM_HOLD_BASE;
+ 	unsigned int pos = plat_my_core_pos();
+ 
++	/*
++	 * Nothing powers a core back up after CORE_PWRDN_EN + wfi short of
++	 * a system reset, so a hot-unplugged secondary spins in the hold
++	 * pen instead and CPU_ON releases it from there.
++	 */
++	if (pos != 0 && !rpi5_is_system_suspend(target_state)) {
++		write_cpupwrctlr_el1(0x0);
++		isb();
++		disable_mmu_el3();
++		plat_rpi5_hold_poll();
++	}
++
+ 	if (pos == 0) {
+ 		/*
+ 		 * The secondaries will always be in a wait
+@@ -220,6 +269,7 @@ static void __dead2 rpi5_pwr_down_wfi(
+ 			uint32_t msg = MBOX_CHAN_SUSPEND |
+ 				(*(uint32_t *)PLAT_RPI3_TM_ENTRYPOINT << 4);
+ 
++			rpi5_pwrdn_held_cpus();
+ 			rpi5_timer_save();
+ 			dsb();
+ 			mmio_write_32(RPI3_MBOX_BASE + RPI3_MBOX1_WRITE_OFFSET,

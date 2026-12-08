@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="event[0-9]*", ATTRS{name}=="axp20x-pek", TAG+="systemd", ENV{SYSTEMD_WANTS}+="uconsole-suspend-button@%k.service"

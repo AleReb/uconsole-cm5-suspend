@@ -1,0 +1,100 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-only
+import fcntl
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import time
+
+
+RELEASE = Path("/usr/lib/uconsole-cm5-suspend/kernel-release")
+TRANSITION = Path("/run/uconsole-cm5-suspend/transition")
+SLEEP_CONF = Path("/run/systemd/sleep.conf.d/90-uconsole-cm5-suspend.conf")
+MEM_SLEEP = Path("/sys/power/mem_sleep")
+SLEEP = "sleeping"
+EV_KEY = 1
+SHORT_PRESS = 0x290  # KEY_MACRO1
+LONG_PRESS = 0x291  # KEY_MACRO2
+# _IOW('E', 0xa0, int) and struct input_event on native ARM64.
+EVIOCSCLOCKID = 0x400445A0
+INPUT_EVENT = struct.Struct("@llHHi")
+SECOND = 1_000_000_000
+
+
+def package_kernel():
+    return os.uname().release == RELEASE.read_text().strip()
+
+
+def record_transition(phase):
+    if not TRANSITION.parent.is_dir():
+        return
+    value = SLEEP if phase == "pre" else str(time.monotonic_ns())
+    temporary = TRANSITION.with_suffix(".tmp")
+    try:
+        temporary.write_text(value + "\n")
+        temporary.replace(TRANSITION)
+    except FileNotFoundError:
+        # The systemd service may have stopped and removed RuntimeDirectory.
+        return
+
+
+def transition():
+    try:
+        return TRANSITION.read_text().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def handle_event(event):
+    seconds, microseconds, kind, code, value = event
+    if kind != EV_KEY or value != 1:
+        return False
+    if code == SHORT_PRESS:
+        state = transition()
+        timestamp = seconds * SECOND + microseconds * 1000
+        if state == SLEEP or (state and timestamp < int(state) + SECOND):
+            return False
+        if not MEM_SLEEP.is_file() or not any(mode.strip("[]") == "deep" for mode in MEM_SLEEP.read_text().split()):
+            print("El kernel no ofrece el modo deep.", file=sys.stderr, flush=True)
+            return False
+        subprocess.run(["/usr/bin/systemctl", "suspend"], check=False)
+    elif code == LONG_PRESS:
+        # A long press can wake the box. Wait for systemd's resume hooks before shutting down.
+        deadline = time.monotonic() + 15
+        while transition() == SLEEP:
+            if time.monotonic() >= deadline:
+                print("La reanudación aún no terminó. Pulsa de nuevo para apagar.", file=sys.stderr, flush=True)
+                return False
+            time.sleep(0.05)
+        return subprocess.run(["/usr/bin/systemctl", "poweroff"], check=False).returncode == 0
+    return False
+
+
+def watch(device):
+    with open(device, "rb", buffering=0) as events:
+        fcntl.ioctl(events, EVIOCSCLOCKID, struct.pack("@i", time.CLOCK_MONOTONIC))
+        SLEEP_CONF.parent.mkdir(parents=True, exist_ok=True)
+        SLEEP_CONF.write_text("[Sleep]\nSuspendState=mem\nMemorySleepMode=deep\n")
+        while event := events.read(INPUT_EVENT.size):
+            if handle_event(INPUT_EVENT.unpack(event)):
+                break
+
+
+def main():
+    action = sys.argv[1]
+    if action == "--stop":
+        SLEEP_CONF.unlink(missing_ok=True)
+        return 0
+    if not package_kernel():
+        return 1 if action == "--check" else 0
+    if action in ("pre", "post"):
+        record_transition(action)
+    elif action != "--check":
+        watch(action)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

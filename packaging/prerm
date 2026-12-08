@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+
+case "$1" in
+    remove|upgrade|failed-upgrade) /usr/sbin/uconsole-suspend-boot remove ;;
+esac

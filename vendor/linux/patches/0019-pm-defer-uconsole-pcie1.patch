@@ -1,0 +1,160 @@
+Subject: PM: Defer uConsole NVMe PCIe resume during button polling
+
+The RTC wakes the CM5 to poll the AXP228 power button. Without PCIe1
+deferral, the red LED on the HackerGadgets 21700 battery/NVMe board
+flickers during these intermediate wakes. The NVMe SMART Power Cycles
+counter rose by four in one suspend session without deferral and by
+one with deferral. Read the counter with smartctl -a /dev/nvme0n1.
+
+Drop the node reference after the first scan. Keep the devices on the
+deferred list until final resume, including when a later suspend fails.
+
+diff --git a/arch/arm/boot/dts/overlays/clockworkpi-uconsole-cm5-overlay.dts b/arch/arm/boot/dts/overlays/clockworkpi-uconsole-cm5-overlay.dts
+index 0c4e22b..2325808 100644
+--- a/arch/arm/boot/dts/overlays/clockworkpi-uconsole-cm5-overlay.dts
++++ b/arch/arm/boot/dts/overlays/clockworkpi-uconsole-cm5-overlay.dts
+@@ -278,6 +278,7 @@
+ 		__overlay__ {
+ 			uconsole,pek-poll-pmic = <&axp22x>;
+ 			uconsole,pek-poll-seconds = <5>;
++			uconsole,pek-poll-defer = <&pcie1>;
+ 		};
+ 	};
+ };
+diff --git a/drivers/base/power/main.c b/drivers/base/power/main.c
+index e130da4..7577a4a 100644
+--- a/drivers/base/power/main.c
++++ b/drivers/base/power/main.c
+@@ -21,6 +21,7 @@
+ #include <linux/device.h>
+ #include <linux/export.h>
+ #include <linux/mutex.h>
++#include <linux/of.h>
+ #include <linux/pm.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/pm-trace.h>
+@@ -61,6 +62,8 @@ static LIST_HEAD(dpm_prepared_list);
+ static LIST_HEAD(dpm_suspended_list);
+ static LIST_HEAD(dpm_late_early_list);
+ static LIST_HEAD(dpm_noirq_list);
++static LIST_HEAD(dpm_deferred_noirq_list);
++static struct device_node *noirq_defer_node;
+ 
+ static DEFINE_MUTEX(dpm_list_mtx);
+ static pm_message_t pm_transition;
+@@ -941,6 +944,49 @@ static void dpm_noirq_resume_devices(pm_message_t state)
+ 	trace_suspend_resume(TPS("dpm_resume_noirq"), state.event, false);
+ }
+ 
++void dpm_set_noirq_defer_node(struct device_node *node)
++{
++	of_node_put(noirq_defer_node);
++	noirq_defer_node = of_node_get(node);
++}
++
++void dpm_defer_noirq_subtree(void)
++{
++	struct device *dev, *next, *parent;
++
++	if (!noirq_defer_node)
++		return;
++
++	mutex_lock(&dpm_list_mtx);
++	list_for_each_entry_safe(dev, next, &dpm_noirq_list, power.entry) {
++		for (parent = dev; parent; parent = parent->parent) {
++			if (parent->of_node == noirq_defer_node) {
++				list_move_tail(&dev->power.entry,
++					       &dpm_deferred_noirq_list);
++				break;
++			}
++		}
++	}
++	mutex_unlock(&dpm_list_mtx);
++	dpm_set_noirq_defer_node(NULL);
++}
++
++void dpm_resume_deferred_noirq(pm_message_t state)
++{
++	mutex_lock(&dpm_list_mtx);
++	list_splice_tail_init(&dpm_deferred_noirq_list, &dpm_noirq_list);
++	mutex_unlock(&dpm_list_mtx);
++
++	/* Run the deferred callbacks with device IRQs suspended again. */
++	if (!list_empty(&dpm_noirq_list)) {
++		suspend_device_irqs();
++		dpm_noirq_resume_devices(state);
++		resume_device_irqs();
++		dpm_resume_early(state);
++	}
++	dpm_set_noirq_defer_node(NULL);
++}
++
+ /**
+  * dpm_resume_noirq - Execute "noirq resume" callbacks for all devices.
+  * @state: PM transition of the system being carried out.
+diff --git a/drivers/rtc/rtc-rpi.c b/drivers/rtc/rtc-rpi.c
+index c082068..3a39f2a 100644
+--- a/drivers/rtc/rtc-rpi.c
++++ b/drivers/rtc/rtc-rpi.c
+@@ -373,6 +373,9 @@ static int rpi_rtc_suspend(struct device *dev)
+ 	}
+ 	poll_rtc = dev;
+ 	poll_pmic = client;
++	np = of_parse_phandle(dev->of_node, "uconsole,pek-poll-defer", 0);
++	dpm_set_noirq_defer_node(np);
++	of_node_put(np);
+ 	return 0;
+ put:
+ 	put_device(&client->dev);
+diff --git a/include/linux/pm.h b/include/linux/pm.h
+index afcaaa3..a3f7b4d 100644
+--- a/include/linux/pm.h
++++ b/include/linux/pm.h
+@@ -817,6 +817,10 @@ extern void device_pm_lock(void);
+ extern void dpm_resume_start(pm_message_t state);
+ extern void dpm_resume_end(pm_message_t state);
+ extern void dpm_resume_noirq(pm_message_t state);
++struct device_node;
++void dpm_set_noirq_defer_node(struct device_node *node);
++void dpm_defer_noirq_subtree(void);
++void dpm_resume_deferred_noirq(pm_message_t state);
+ extern void dpm_resume_early(pm_message_t state);
+ extern void dpm_resume(pm_message_t state);
+ extern void dpm_complete(pm_message_t state);
+diff --git a/kernel/power/suspend.c b/kernel/power/suspend.c
+index 29cdf5a..04a7907 100644
+--- a/kernel/power/suspend.c
++++ b/kernel/power/suspend.c
+@@ -469,6 +469,7 @@ void __weak arch_suspend_enable_irqs(void)
+  */
+ static int suspend_enter(suspend_state_t state, bool *wakeup)
+ {
++	bool entered = false;
+ 	int error;
+ 
+ 	error = platform_suspend_prepare(state);
+@@ -517,6 +518,7 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
+ 			trace_suspend_resume(TPS("machine_suspend"),
+ 				state, true);
+ 			error = suspend_ops->enter(state);
++			entered = !error;
+ 			trace_suspend_resume(TPS("machine_suspend"),
+ 				state, false);
+ 		} else if (*wakeup) {
+@@ -535,6 +537,8 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
+ 
+  Platform_wake:
+ 	platform_resume_noirq(state);
++	if (entered && state == PM_SUSPEND_MEM)
++		dpm_defer_noirq_subtree();
+ 	dpm_resume_noirq(PMSG_RESUME);
+ 
+  Platform_early_resume:
+@@ -585,6 +589,7 @@ int suspend_devices_and_enter(suspend_state_t state)
+ 	} while (!error && !wakeup && platform_suspend_again(state));
+ 
+  Resume_devices:
++	dpm_resume_deferred_noirq(PMSG_RESUME);
+ 	suspend_test_start();
+ 	dpm_resume_end(PMSG_RESUME);
+ 	suspend_test_finish("resume devices");
