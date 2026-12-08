@@ -24,6 +24,19 @@ El despertar por botón tarda hasta 5 s, por el sondeo del RTC. Todavía no se m
 
 **La prueba del foro se hizo en Gentoo.** El autor verificó el kernel de 4 KiB, el despertar del AXP228 mediante sondeos del RTC y la suspensión del NVMe entre sondeos. Su overlay asigna la pulsación corta a la pantalla y la larga a suspender. Este repositorio conserva los parches del kernel y adapta las dos pulsaciones a las imágenes con systemd. El arranque selecciona `deep` en el kernel y el servicio configura `mem` en systemd. El servicio también ignora la pulsación corta que se entrega durante o inmediatamente después de despertar. [Prueba original en Gentoo](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114) · [Asignación original](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [Configuración de suspensión de systemd](https://manpages.debian.org/trixie/systemd/systemd-sleep.conf.5.en.html)
 
+## Menú de apagado y suspensión por inactividad
+
+Añade una opción **Suspender** al menú de apagado de tu escritorio con el comando `systemctl --check-inhibitors=yes suspend`. La sesión puede comprobar su permiso con `busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanSuspend`.
+
+En Hyprland, este bloque en `~/.config/hypr/hypridle.conf` suspende la sesión tras 20 minutos sin actividad. `hypridle` respeta los bloqueos de inactividad de las aplicaciones y el comando respeta los bloqueos de suspensión de systemd. [Configuración de hypridle](https://wiki.hypr.land/hypr-ecosystem/user/hypridle/)
+
+```ini
+listener {
+    timeout = 1200
+    on-timeout = systemctl --check-inhibitors=yes suspend
+}
+```
+
 ## Requisitos para probar
 
 - El uConsole ya arranca con el overlay `clockworkpi-uconsole-cm5`. La partición de firmware está montada en `/boot/firmware` o `/boot`. El instalador sigue los archivos `include` y conserva el archivo de parámetros del CM5.
