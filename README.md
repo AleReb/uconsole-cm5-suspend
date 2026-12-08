@@ -35,7 +35,7 @@ sudo apt install build-essential curl patch xz-utils dpkg-dev device-tree-compil
 ./build.sh
 ```
 
-Para descargar y verificar las fuentes y comprobar que aplican los **18 parches de Linux** y el parche de TF‑A, usa `./build.sh --prepare`. Para compilar también Linux desde la revisión fijada, instala las dependencias siguientes y ejecuta `./build.sh --from-source`. `JOBS=2` limita el número de trabajos simultáneos si la compilación compite por memoria con otras aplicaciones.
+Para descargar y verificar las fuentes y comprobar que aplican los **18 parches de Linux del autor y el parche local `0021`** y el parche de TF‑A, usa `./build.sh --prepare`. Para compilar también Linux desde la revisión fijada, instala las dependencias siguientes y ejecuta `./build.sh --from-source`. `JOBS=2` limita el número de trabajos simultáneos si la compilación compite por memoria con otras aplicaciones.
 
 ```sh
 sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-config rsync zstd
@@ -50,12 +50,13 @@ Desde el repositorio, ejecuta `./install.sh` para revisar el equipo, el `.deb`, 
 
 ## Instalar y probar
 
-El primer ensayo usa **suspensión manual** y deja desactivado el servicio del botón. `--apply` vuelve a comprobar el equipo, crea el respaldo, instala el paquete y prepara `tryboot`. Usa `--package RUTA.deb` si hay varias compilaciones en `dist/`.
+El primer ensayo usa **suspensión manual** y deja desactivado el servicio del botón. `--apply` vuelve a comprobar el equipo, crea el respaldo, instala el paquete y prepara `tryboot`. `--tryboot` es opcional y reinicia una sola vez con el kernel de prueba al terminar; sin esa opción, reinicia tú con `sudo reboot '0 tryboot'`.
+
+La comprobación previa también revisa el audio. En la imagen de Rex, `clockworkpi-audio-patch.service` fuerza el amplificador (GPIO11) con `pinctrl`, mientras que el kernel de prueba lo controla con su driver de audio. El paquete omite ese servicio solo con el kernel de prueba. Si el servicio existe y el paquete no trae esa exclusión, la comprobación se detiene. También avisa si `config.txt` fija GPIO11 en una sección que aplica al CM5 y muestra el estado actual del pin. Usa `--package RUTA.deb` si hay varias compilaciones en `dist/`.
 
 ```sh
 ./install.sh
-sudo ./install.sh --apply
-sudo reboot '0 tryboot'
+sudo ./install.sh --apply --tryboot
 ```
 
 Si solo tienes el `.deb`, instálalo con `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-4_arm64.deb` y ejecuta `sudo uconsole-suspend-boot stage`. `stage` exige un respaldo válido antes de escribir en `/boot/firmware`, genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A bajo `/boot/firmware/uconsole-suspend/`. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
@@ -85,7 +86,8 @@ En Debian seguía activo `clockworkpi-audio-patch.service`, que fuerza GPIO11 a 
 - El `.deb` incluye una condición de systemd que omite `clockworkpi-audio-patch.service` cuando se ejecuta `7.3.7-uconsole-cm5` o `7.3.7-uconsole-cm5-suspend`. En un arranque con el kernel de Rex se aplica la política normal de ese servicio. [Condiciones de unidades systemd](https://manpages.debian.org/trixie/systemd/systemd.unit.5.en.html#ConditionKernelVersion=)
 - Recompila con `./build.sh`. Si el kernel experimental está en uso, vuelve al arranque normal antes de instalar la actualización. Con versiones anteriores en `dist/`, selecciona el archivo explícitamente con `sudo ./install.sh --apply --package dist/uconsole-cm5-suspend_7.3.7+20261202-4_arm64.deb`.
 - En el siguiente `tryboot`, comprueba que `systemctl is-active clockworkpi-audio-patch.service` devuelva `inactive`. Usa `sudo pinctrl get 11` para comprobar el pin en reposo y durante una reproducción controlada. Repite un ciclo con RTC y uno con el botón antes de configurar la suspensión por inactividad.
-- El aviso `Unbalanced IRQ 172 wake disable` persistió con el audio corregido. La traza pasa por `axp20x_pek_resume` y `axp20x_ac_power_resume` y apunta a la IRQ del AXP228. Al reportarlo al autor, adjunta la traza de `journalctl -k -b`, identifica la versión del kernel y del EEPROM, y menciona que el equipo reanudó en ambos casos. [Hilo original](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)
+- El parche `0021` corrige el aviso `Unbalanced IRQ 172 wake disable`. La IRQ 172 es la línea del AXP228 en GPIO2 del RP1, cuyo controlador no admite interrupciones de despertar. `regmap-irq` ignoraba el error al activar el despertar en esa línea y luego lo desactivaba al reanudar. El parche solo deshace las activaciones aceptadas y no cambia el despertar, que sigue dependiendo del sondeo del RTC. Solo se aplica con `./build.sh --from-source`, porque el modo rápido usa el kernel publicado.
+- Antes del parche `0021`, el aviso persistió con el audio corregido. La traza pasa por `axp20x_pek_resume` y `axp20x_ac_power_resume` y apunta a la IRQ del AXP228. Al reportarlo al autor, adjunta la traza de `journalctl -k -b`, identifica la versión del kernel y del EEPROM, y menciona que el equipo reanudó en ambos casos. [Hilo original](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)
 
 Cuando la prueba resulte satisfactoria, puedes seleccionar el kernel de forma persistente con `sudo uconsole-suspend-boot enable`. Para volver al kernel habitual y retirar el paquete, ejecuta:
 

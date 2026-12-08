@@ -73,6 +73,53 @@ def check_boot(package):
     return model, boot_mode
 
 
+REX_AUDIO_UNIT = "clockworkpi-audio-patch.service"
+AUDIO_DROPIN = Path("systemd/system", REX_AUDIO_UNIT + ".d", "60-uconsole-cm5-suspend.conf")
+# Sections of config.txt that the firmware applies on a CM5.
+CM5_SECTIONS = {"all", "pi5", "cm5", "board-type=0x18"}
+
+
+def gpio11_settings(config):
+    # gpio=11=... in a section the CM5 applies drives the amplifier from the firmware.
+    found, section = [], "all"
+    for line in config.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+        elif section in CM5_SECTIONS and re.match(r"gpio\s*=\s*([0-9,-]+,)?11(\s*[=,-]|$)", line):
+            found.append(f"[{section}] {line}")
+    return found
+
+
+def check_audio(package, report):
+    # Rex's image drives the speaker amplifier (GPIO11) with pinctrl from a service, while the
+    # experimental kernel's ASoC driver owns that pin. Both at once leave the amplifier on in silence.
+    kernel = Path("/proc/version").read_text()
+    rex_kernel = "rex@" in kernel
+    unit = next((Path(d, REX_AUDIO_UNIT) for d in ("/etc/systemd/system", "/usr/lib/systemd/system")
+                 if Path(d, REX_AUDIO_UNIT).is_file()), None)
+    report.append(f"OK Kernel activo {os.uname().release}" + (" (imagen de Rex)." if rex_kernel else "."))
+    if unit is None:
+        report.append("OK No hay servicio de audio de Rex; el kernel de prueba controlará el amplificador.")
+    else:
+        state = subprocess.run(["systemctl", "is-active", REX_AUDIO_UNIT], text=True,
+                               capture_output=True).stdout.strip()
+        if not (package.parent / AUDIO_DROPIN).is_file():
+            raise ValueError(f"{unit} controla GPIO11 y el paquete no trae {AUDIO_DROPIN.name}. "
+                             "Compila una versión del paquete que lo incluya.")
+        report.append(f"OK {REX_AUDIO_UNIT} ({state}) se omitirá con el kernel de prueba; "
+                      "sigue activo con tu kernel habitual.")
+        if os.uname().release == (package / "kernel-release").read_text().strip() and state == "active":
+            report.append(f"AVISO {REX_AUDIO_UNIT} está activo con el kernel de prueba. Reinicia tras instalar el paquete.")
+    for setting in gpio11_settings((BOOT / "config.txt").read_text()):
+        report.append(f"AVISO config.txt fija GPIO11 en una sección que aplica al CM5: {setting}")
+    if shutil.which("pinctrl"):
+        try:
+            report.append(f"OK Estado de GPIO11 (amplificador): {run('pinctrl', 'get', '11')}")
+        except subprocess.SubprocessError:
+            report.append("AVISO No se pudo leer GPIO11 con pinctrl.")
+
+
 def fingerprint(package):
     boot_files = {}
     for name in ("config.txt", "cmdline.txt", "tryboot.txt"):
@@ -186,6 +233,7 @@ def main():
                 if int(run("systemctl", "--version").split()[1]) < 256:
                     raise ValueError("Se requiere systemd 256 o posterior.")
                 model, mode_number = check_boot(package)
+                check_audio(package, report)
                 state = fingerprint(package)
                 report.append(f"OK {model} · Debian 13 ARM64 · modo de arranque {mode_number:#x}.")
                 report.append("OK El EEPROM anuncia suspend-to-ram=1. Falta verificar la reanudación en hardware.")

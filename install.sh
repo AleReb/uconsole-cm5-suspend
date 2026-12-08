@@ -7,10 +7,12 @@ apply=false
 backup_dir=
 package=
 buttons=()
+tryboot=false
 while (($#)); do
     case $1 in
         --apply) apply=true; shift ;;
         --buttons) buttons=(--buttons); shift ;;
+        --tryboot) tryboot=true; shift ;;
         --backup-dir|--package)
             if (($# < 2)); then
                 echo "Falta la ruta para $1." >&2
@@ -19,8 +21,9 @@ while (($#)); do
             if [[ $1 == --backup-dir ]]; then backup_dir=$2; else package=$2; fi
             shift 2 ;;
         -h|--help)
-            echo "Uso: $0 [--apply] [--buttons] [--backup-dir RUTA] [--package ARCHIVO.deb]"
+            echo "Uso: $0 [--apply [--buttons] [--tryboot]] [--backup-dir RUTA] [--package ARCHIVO.deb]"
             echo "Sin --apply comprueba el equipo y genera el respaldo. La prueba es manual por defecto."
+            echo "--tryboot reinicia una sola vez con el kernel de prueba al terminar la preparación."
             exit 0 ;;
         *) echo "Opción desconocida: $1" >&2; exit 2 ;;
     esac
@@ -40,6 +43,10 @@ preflight=(./packaging/uconsole-suspend-preflight --package "$package")
 if [[ -n $backup_dir ]]; then
     preflight+=(--backup-dir "$backup_dir")
 fi
+if $tryboot && ! $apply; then
+    echo '--tryboot requiere --apply.' >&2
+    exit 2
+fi
 if ! $apply; then
     exec "${preflight[@]}"
 fi
@@ -52,3 +59,9 @@ backup=$("${preflight[@]}")
 echo "Respaldo verificado en $backup"
 apt-get install "$package"
 /usr/sbin/uconsole-suspend-boot stage --verified-backup "$backup" "${buttons[@]}"
+if $tryboot; then
+    echo 'Reiniciando una sola vez con el kernel de prueba. El siguiente reinicio vuelve al kernel habitual.'
+    sync
+    exec reboot '0 tryboot'
+fi
+echo "Preparado. Para probar: sudo reboot '0 tryboot'"

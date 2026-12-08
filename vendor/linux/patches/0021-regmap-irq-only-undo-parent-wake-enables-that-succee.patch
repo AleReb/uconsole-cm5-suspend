@@ -1,0 +1,52 @@
+From: uconsole-cm5-suspend <uconsole-suspend@localhost>
+Subject: [PATCH] regmap-irq: Only undo parent wake enables that succeeded
+
+regmap_irq_sync_unlock() propagates wake changes to the parent IRQ and
+ignores the result of enable_irq_wake(). When the parent irq_chip has no
+irq_set_wake, as with pinctrl-rp1 on the uConsole CM5 (the AXP228 IRQ on
+RP1 GPIO2), every enable fails, and the matching disables on resume
+trigger "Unbalanced IRQ <n> wake disable" warnings from axp20x-pek and
+axp20x-ac-power.
+
+Count the enables the parent accepted and only undo those. Wakeup
+behaviour does not change: the parent never accepted the wake source.
+
+---
+--- a/drivers/base/regmap/regmap-irq.c
++++ b/drivers/base/regmap/regmap-irq.c
+@@ -32,6 +32,8 @@
+ 
+ 	int irq;
+ 	int wake_count;
++	/* Wake enables that the parent IRQ accepted */
++	unsigned int parent_wake_depth;
+ 
+ 	void *status_reg_buf;
+ 	unsigned int *main_status_buf;
+@@ -194,13 +196,21 @@
+ 	if (d->chip->runtime_pm)
+ 		pm_runtime_put(map->dev);
+ 
+-	/* If we've changed our wakeup count propagate it to the parent */
+-	if (d->wake_count < 0)
+-		for (i = d->wake_count; i < 0; i++)
++	/*
++	 * If we've changed our wakeup count propagate it to the parent. The
++	 * parent may not support wakeup: only undo the enables it accepted,
++	 * or disable_irq_wake() warns about an unbalanced wake disable.
++	 */
++	if (d->wake_count < 0) {
++		for (i = d->wake_count; i < 0 && d->parent_wake_depth; i++) {
+ 			disable_irq_wake(d->irq);
+-	else if (d->wake_count > 0)
++			d->parent_wake_depth--;
++		}
++	} else if (d->wake_count > 0) {
+ 		for (i = 0; i < d->wake_count; i++)
+-			enable_irq_wake(d->irq);
++			if (!enable_irq_wake(d->irq))
++				d->parent_wake_depth++;
++	}
+ 
+ 	d->wake_count = 0;
+ 
