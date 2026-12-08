@@ -44,19 +44,31 @@ sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-c
 
 `python3 -m unittest discover -s tests` comprueba la lógica del botón con eventos simulados.
 
+## Comprobación y respaldo previos
+
+Desde el repositorio, ejecuta `./install.sh` para revisar el equipo, el `.deb`, el RTC y la capacidad `suspend-to-ram=1` del EEPROM. El respaldo incluye el contenido de `/boot/firmware`, los módulos activos, la configuración de arranque, energía y udev, y los datos del EEPROM. El script compara las copias con el origen y genera `SHA256SUMS`. Usa `--backup-dir /ruta/al/disco-externo` para conservar la copia fuera del disco de arranque. Con privilegios, intenta leer el EEPROM completo. Si el volcado falla, busca la imagen oficial de la misma revisión y la combina con la configuración activa en un archivo para recuperar manualmente. Esa imagen reconstruida no es un volcado físico. [Herramienta de lectura del EEPROM](https://github.com/raspberrypi/utils/tree/master/rpieepromab) · [Recuperación de un Compute Module](https://www.raspberrypi.com/documentation/computers/compute-module.html#flash-compute-module-bootloader-eeprom)
+
 ## Instalar y probar
 
-Desde el repositorio o con una copia del `.deb` en el uConsole de pruebas:
+El primer ensayo usa **suspensión manual** y deja desactivado el servicio del botón. `--apply` vuelve a comprobar el equipo, crea el respaldo, instala el paquete y prepara `tryboot`. Usa `--package RUTA.deb` si hay varias compilaciones en `dist/`.
 
 ```sh
-sudo apt install ./dist/uconsole-cm5-suspend_7.3.7+20261202-2_arm64.deb
-sudo uconsole-suspend-boot stage
+./install.sh
+sudo ./install.sh --apply
 sudo reboot '0 tryboot'
 ```
 
-`stage` genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A en `/boot/firmware/uconsole-suspend/`. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
+Si solo tienes el `.deb`, instálalo con `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-3_arm64.deb` y ejecuta `sudo uconsole-suspend-boot stage`. `stage` exige un respaldo válido antes de escribir en `/boot/firmware`, genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A bajo `/boot/firmware/uconsole-suspend/`. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
 
-Después del arranque comprueba `uname -r`, `/sys/power/state` y `/sys/power/mem_sleep`. El binario publicado debe indicar `7.3.7-uconsole-cm5`, `mem` debe aparecer entre los estados y `deep` entre los modos. Ejecuta `systemctl status 'uconsole-suspend-button@*.service'` para comprobar que el servicio detectó el botón. Prueba primero una pulsación corta para suspender, otra para despertar y verifica que el equipo siga despierto. Comprueba pantalla, teclado, NVMe, Wi‑Fi y audio antes de probar la pulsación larga. Guarda el trabajo antes de comprobar el apagado.
+Después del arranque comprueba `uname -r`, `/sys/power/state` y `/sys/power/mem_sleep`. El binario publicado debe indicar `7.3.7-uconsole-cm5`, `mem` debe aparecer entre los estados y `[deep]` debe ser el modo seleccionado. Guarda el trabajo y programa un despertar con el RTC antes de suspender:
+
+```sh
+sudo rtcwake -m no -s 45
+sudo systemctl suspend
+sudo journalctl -k -b --grep='PM: suspend (entry|exit)'
+```
+
+Comprueba pantalla, teclado, NVMe, Wi-Fi y audio al volver. Después de validar la suspensión manual, puedes volver al kernel habitual, retirar la preparación con `sudo uconsole-suspend-boot remove` y volver a ejecutar `sudo ./install.sh --apply --buttons` para ensayar la asignación del botón. En ese modo, `systemctl status 'uconsole-suspend-button@*.service'` muestra si el servicio detectó el botón. La suspensión automática por inactividad se puede configurar después de verificar ambos ciclos.
 
 Cuando la prueba resulte satisfactoria, puedes seleccionar el kernel de forma persistente con `sudo uconsole-suspend-boot enable`. Para volver al kernel habitual y retirar el paquete, ejecuta:
 

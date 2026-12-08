@@ -9,7 +9,7 @@ downloads=$work/downloads
 linux_commit=ca2a655ab584baa5b7b284ed3b1e0db0a56dc37a
 tfa_commit=96922f8b04da6d00f84cc6e92cab1aecdfa5d781
 package=uconsole-cm5-suspend
-package_version=7.3.7+20261202-2
+package_version=7.3.7+20261202-3
 upstream_release=uconsole-pi-kernel-7.3.7_p20261202-r2
 published=kernel-cm5-7.3.7_p20261202-r2.tar.xz
 published_sha256=9aa0120cc52e9d120116164f5ae025e64abd7f0d91ee5539597595809a286814
@@ -164,6 +164,7 @@ fdtput -t u "$overlay" "$pmic/pek-long-press" x-powers,time-ms 2500
 install -m644 README.md LICENSE "$doc/"
 install -m644 "$tfa/docs/license.rst" "$doc/TF-A-license.rst"
 install -m755 packaging/uconsole-suspend-boot "$staging/usr/sbin/"
+install -m755 packaging/uconsole-suspend-preflight "$staging/usr/sbin/"
 install -m755 packaging/prerm "$staging/DEBIAN/"
 install -m755 packaging/power-button "$data/"
 install -m644 packaging/uconsole-suspend-button@.service "$systemd/system/"

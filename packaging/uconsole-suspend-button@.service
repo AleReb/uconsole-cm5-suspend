@@ -1,5 +1,6 @@
 [Unit]
 Description=uConsole CM5 AXP228 power button (%I)
+ConditionKernelCommandLine=!uconsole_suspend.manual
 BindsTo=dev-input-%i.device
 After=dev-input-%i.device systemd-logind.service
 Wants=systemd-logind.service

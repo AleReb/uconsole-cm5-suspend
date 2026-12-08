@@ -70,11 +70,15 @@ class BootInstallation:
         marker = self.slot / ".kernel-release"
         return marker.is_file() and marker.read_text().strip() == self.release
 
-    def stage(self):
+    def stage(self, buttons=False):
         self.test_config()
+        mode = "buttons" if buttons else "manual"
         if self.slot.exists():
             if not self.owned_slot():
                 raise ValueError(f"Ya existe {self.slot} y pertenece a otra instalación.")
+            mode_file = self.slot / ".mode"
+            if not mode_file.is_file() or mode_file.read_text().strip() != mode:
+                raise ValueError("Ya hay un arranque preparado en otro modo. Retíralo antes de volver a preparar.")
         else:
             subprocess.run(["depmod", "-a", self.release], check=True)
             with tempfile.TemporaryDirectory(prefix=".uconsole-suspend-", dir=self.boot) as temporary:
@@ -85,7 +89,14 @@ class BootInstallation:
                     if not (overlays / overlay.name).exists():
                         shutil.copyfile(overlay, overlays / overlay.name)
                 subprocess.run(["mkinitramfs", "-o", slot / "initramfs_2712", self.release], check=True)
-                atomic_write(slot / "boot.txt", BOOT_SETTINGS)
+                arguments = (self.boot / "cmdline.txt").read_text().strip()
+                arguments += " mem_sleep_default=deep"
+                if not buttons:
+                    arguments += " uconsole_suspend.manual=1"
+                atomic_write(slot / "cmdline-test.txt", arguments + "\n")
+                settings = BOOT_SETTINGS.replace("cmdline=/cmdline.txt", f"cmdline=/{BOOT_SLOT}/cmdline-test.txt")
+                atomic_write(slot / "boot.txt", settings)
+                atomic_write(slot / ".mode", mode + "\n")
                 atomic_write(slot / ".kernel-release", self.release + "\n")
                 slot.rename(self.slot)
         if not self.tryboot.exists():
@@ -128,7 +139,11 @@ class BootInstallation:
 def main():
     parser = argparse.ArgumentParser(description="Gestiona el arranque de prueba del uConsole CM5.")
     parser.add_argument("action", choices=("stage", "enable", "disable", "remove"))
-    action = parser.parse_args().action
+    parser.add_argument("--buttons", action="store_true", help="activa el servicio del botón en el kernel de prueba")
+    parser.add_argument("--backup-dir", type=Path)
+    parser.add_argument("--verified-backup", type=Path)
+    args = parser.parse_args()
+    action = args.action
     try:
         if os.geteuid() != 0:
             raise ValueError("Ejecuta este comando con sudo.")
@@ -145,7 +160,18 @@ def main():
                 raise ValueError("El bootloader activo debe anunciar suspend-to-ram=1.")
         with open("/run/lock/uconsole-cm5-suspend.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            getattr(BootInstallation(BOOT_DIRECTORY, PACKAGE_DIRECTORY), action)()
+            installation = BootInstallation(BOOT_DIRECTORY, PACKAGE_DIRECTORY)
+            if action == "stage":
+                preflight = Path(__file__).with_name("uconsole-suspend-preflight")
+                command = [str(preflight), "--installed"]
+                if args.verified_backup:
+                    command = [str(preflight), "--verify-backup", str(args.verified_backup)]
+                elif args.backup_dir:
+                    command.extend(("--backup-dir", str(args.backup_dir)))
+                subprocess.run(command, check=True)
+                installation.stage(buttons=args.buttons)
+            else:
+                getattr(installation, action)()
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 
