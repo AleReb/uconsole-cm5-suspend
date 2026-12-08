@@ -11,9 +11,16 @@ import tempfile
 import time
 
 
-BOOT_DIRECTORY = Path("/boot/firmware")
+def firmware_directory(candidates=(Path("/boot/firmware"), Path("/boot"))):
+    return next((path for path in candidates if path.is_mount() and (path / "config.txt").is_file()), candidates[0])
+
+
+BOOT_DIRECTORY = firmware_directory()
 PACKAGE_DIRECTORY = Path("/usr/lib/uconsole-cm5-suspend")
 DEVICE_TREE = Path("/proc/device-tree")
+MODULE_DIRECTORY = Path("/lib/modules")
+PACKAGED_MODULE_DIRECTORY = Path("/usr/lib/modules")
+CM5_SECTIONS = {"all", "pi5", "cm5", "board-type=0x18"}
 BOOT_SLOT = "uconsole-suspend"
 TRYBOOT = f"# Managed by uconsole-cm5-suspend\ninclude config.txt\n[all]\ninclude {BOOT_SLOT}/boot.txt\n"
 BEGIN = "# BEGIN uconsole-cm5-suspend"
@@ -35,11 +42,8 @@ BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 CMDLINE = Path("/proc/cmdline")
 KEYBOARDS = {"feed:0000", "1eaf:0024", "1eaf:0003"}
 REX_AUDIO_UNIT = "clockworkpi-audio-patch.service"
-# Kernel errors seen on every boot of this hardware that do not come from suspend.
-KNOWN_ERRORS = (
-    re.compile(r"Bluetooth: hci\d+: (urb \S+ failed to resubmit|Opcode 0x0c03 failed)"),  # MediaTek BT, blocked by udev
-    re.compile(r"usb \S+: device descriptor read/64, error -32"),  # UB500 enumeration retry
-)
+MEDIATEK_ERROR = re.compile(r"Bluetooth: (hci\d+): (urb \S+ failed to resubmit|Opcode 0x0c03 failed)")
+UB500_RETRY = re.compile(r"usb (\S+): device descriptor read/64, error -32")
 
 
 def read_text(path):
@@ -53,14 +57,42 @@ def command(*args, timeout=60):
     return subprocess.run(args, text=True, capture_output=True, timeout=timeout)
 
 
-def unexpected_errors(lines):
-    return [line for line in lines if line and not any(p.search(line) for p in KNOWN_ERRORS)]
+def rex_audio_unit():
+    return next((path for root in ("/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system")
+                 if (path := Path(root, REX_AUDIO_UNIT)).is_file()), None)
+
+
+def usb_ids(path):
+    return read_text(path / "idVendor"), read_text(path / "idProduct")
+
+
+def known_usb_devices():
+    ub500 = {p.name for p in Path("/sys/bus/usb/devices").glob("*") if usb_ids(p) == ("2357", "0604")}
+    mediatek = set()
+    for entry in Path("/sys/class/bluetooth").glob("hci[0-9]*"):
+        for parent in entry.resolve().parents:
+            if usb_ids(parent) == ("0e8d", "7961") and read_text(parent / f"{parent.name}:1.0" / "authorized") == "0":
+                mediatek.add(entry.name)
+                break
+    return mediatek, ub500
+
+
+def unexpected_errors(lines, mediatek=(), ub500=()):
+    errors = []
+    for line in lines:
+        bt = MEDIATEK_ERROR.search(line)
+        usb = UB500_RETRY.search(line)
+        if line and not (bt and bt[1] in mediatek) and not (usb and usb[1] in ub500):
+            errors.append(line)
+    return errors
 
 
 def journal_cursor():
     import json
-    output = command("journalctl", "-k", "-n", "1", "-o", "json", "--output-fields=__CURSOR").stdout
-    return json.loads(output.splitlines()[-1])["__CURSOR"]
+    result = command("journalctl", "-k", "-b", "-n", "1", "-o", "json", "--output-fields=__CURSOR")
+    if result.returncode or not result.stdout.strip():
+        raise ValueError("No se pudo leer el registro del kernel para verificar la reanudación.")
+    return json.loads(result.stdout.splitlines()[-1])["__CURSOR"]
 
 
 def kernel_log(cursor, priority=None):
@@ -76,14 +108,15 @@ def hardware_checks():
         ids = read_text(device / "idVendor"), read_text(device / "idProduct")
         if all(ids):
             usb.add(":".join(ids))
-    wireless = [p.parent.name for p in Path("/sys/class/net").glob("*/wireless")]
+    wireless = [p.name for p in Path("/sys/class/net").iterdir()
+                if (p / "wireless").exists() or (p / "phy80211").exists()]
     root = command("findmnt", "-n", "-o", "SOURCE,OPTIONS", "/").stdout.split()
     panel = [read_text(p) for p in Path("/sys/class/backlight").glob("*/bl_power")]
     return [
         (bool(usb & KEYBOARDS), "Teclado interno del uConsole presente."),
         (bool(wireless), f"Interfaz Wi-Fi presente: {', '.join(wireless) or 'ninguna'}."),
         (len(root) == 2 and "rw" in root[1].split(","), f"Sistema raíz montado en lectura y escritura: {root[0] if root else '?'}."),
-        (panel == ["0"], "Luz de la pantalla encendida."),
+        ("0" in panel, "Luz de la pantalla encendida."),
         (Path("/sys/class/power_supply/axp20x-battery").is_dir(), "Batería del AXP228 visible."),
         (Path("/proc/asound/uConsole").exists(), "Tarjeta de sonido uConsole presente."),
     ]
@@ -106,18 +139,27 @@ def run_checks(release, suspend, wake_seconds):
     results.append((buttons, "Arranque en modo botón (sin uconsole_suspend.manual)."))
     service = command("systemctl", "is-active", "uconsole-suspend-button@*.service").stdout.split()
     results.append(("active" in service, "Servicio del botón activo."))
-    if Path("/etc/systemd/system", REX_AUDIO_UNIT).is_file() or Path("/usr/lib/systemd/system", REX_AUDIO_UNIT).is_file():
+    if rex_audio_unit():
         state = command("systemctl", "is-active", REX_AUDIO_UNIT).stdout.strip()
         results.append((state != "active", f"Servicio de audio de Rex omitido ({state})."))
     if shutil.which("pinctrl") and read_text("/proc/asound/uConsole/pcm0p/sub0/status") == "closed":
         pin = command("pinctrl", "get", "11").stdout.strip()
         results.append(("| lo" in pin, f"Amplificador apagado sin audio: {pin}"))
     results += hardware_checks()
-    if not suspend:
+    if not suspend or not all(ok for ok, _ in results):
         return results
+    rtc = Path("/sys/class/rtc/rtc0/wakealarm")
+    if read_text(rtc):
+        return results + [(False, "rtc0 ya tiene una alarma programada.")]
     cursor = journal_cursor()
-    command("rtcwake", "-m", "no", "-s", str(wake_seconds))
-    command("systemctl", "suspend")
+    mediatek, ub500 = known_usb_devices()
+    alarm = command("rtcwake", "-d", "/dev/rtc0", "-m", "no", "-s", str(wake_seconds))
+    if alarm.returncode:
+        return results + [(False, f"No se pudo programar el RTC: {alarm.stderr.strip()}")]
+    request = command("systemctl", "suspend")
+    if request.returncode:
+        command("rtcwake", "-d", "/dev/rtc0", "-m", "disable")
+        return results + [(False, f"systemctl suspend falló: {request.stderr.strip()}")]
     exited = wait_for(lambda: any("PM: suspend exit" in line for line in kernel_log(cursor)), wake_seconds + 120)
     log = kernel_log(cursor)
     results.append((any("PM: suspend entry (deep)" in line for line in log), "Entró en suspensión deep."))
@@ -125,12 +167,15 @@ def run_checks(release, suspend, wake_seconds):
     if exited:
         wait_for(lambda: all(ok for ok, _ in hardware_checks()), 30)
         results += [(ok, f"Tras reanudar: {text}") for ok, text in hardware_checks()]
-        errors = unexpected_errors(kernel_log(cursor, "err"))
+        current_mediatek, current_ub500 = known_usb_devices()
+        errors = unexpected_errors(kernel_log(cursor, "err"), mediatek | current_mediatek, ub500 | current_ub500)
         results.append((not errors, "Sin errores nuevos del kernel tras reanudar." if not errors
                         else "Errores del kernel tras reanudar: " + " | ".join(errors[:5])))
         warnings = sum("Unbalanced IRQ" in line for line in log)
         if warnings:
-            results.append((True, f"Aviso conocido Unbalanced IRQ ({warnings}); lo corrige el parche 0021."))
+            patched = release.endswith("-uconsole-cm5-suspend")
+            results.append((not patched, f"Unbalanced IRQ ({warnings}) " +
+                            ("persiste con el parche 0021." if patched else "en el kernel binario anterior al parche 0021.")))
     return results
 
 
@@ -157,26 +202,79 @@ class BootInstallation:
         self.slot = boot / BOOT_SLOT
         self.release = (package / "kernel-release").read_text().strip()
 
+    def firmware_path(self, name):
+        path = (self.boot / name.lstrip("/")).resolve()
+        if not path.is_relative_to(self.boot.resolve()):
+            raise ValueError(f"Ruta fuera de la partición de firmware: {name}")
+        return path
+
+    def config_files(self, ignore_managed=False):
+        files = {}
+
+        def read_config(path, ancestors):
+            if path in ancestors:
+                raise ValueError(f"Inclusión circular en {path.name}.")
+            config = path.read_text()
+            files[path] = config
+            lines = []
+            for line in config.splitlines():
+                line = line.split("#", 1)[0].strip()
+                if re.match(r"^include\s+\S", line):
+                    included = self.firmware_path(line.split(None, 1)[1])
+                    if ignore_managed and included == (self.slot / "boot.txt").resolve():
+                        continue
+                    if included.is_file():
+                        lines.extend(read_config(included, (*ancestors, path)))
+                else:
+                    lines.append(line)
+            return lines
+
+        return read_config(self.config.resolve(), ()), files
+
     def test_config(self):
-        config = self.config.read_bytes().decode("utf-8")
-        if not re.search(r"^\s*dtoverlay\s*=\s*clockworkpi-uconsole-cm5(?:[\s,#]|$)", config, re.M):
+        lines, _ = self.config_files(ignore_managed=True)
+        section = "all"
+        overlay = False
+        cmdline = "cmdline.txt"
+        for line in lines:
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1].strip().lower()
+            elif section in CM5_SECTIONS:
+                key, separator, value = line.partition("=")
+                if not separator:
+                    continue
+                if key.strip() == "dtoverlay" and value.split(",", 1)[0].strip() == "clockworkpi-uconsole-cm5":
+                    overlay = True
+                elif key.strip() == "cmdline":
+                    cmdline = value.strip()
+        if not overlay:
             raise ValueError("config.txt debe cargar el overlay clockworkpi-uconsole-cm5.")
-        for cmdline in re.findall(r"^\s*cmdline\s*=\s*([^#\r\n]+)", config, re.M):
-            if cmdline.strip() not in ("cmdline.txt", "/cmdline.txt"):
-                raise ValueError("Solo se admite el archivo de parámetros cmdline.txt en el arranque de prueba.")
-        if not (self.boot / "cmdline.txt").is_file():
-            raise ValueError("Falta cmdline.txt en la partición de arranque.")
+        cmdline_path = self.firmware_path(cmdline)
         if any((self.boot / name).exists() for name in ("autoboot.txt", "boot.img", "tryboot.img")):
             raise ValueError("El arranque A/B por partición y las imágenes de arranque firmadas requieren configuración manual.")
         if self.tryboot.exists() and self.tryboot.read_text() != TRYBOOT:
             raise ValueError("Ya existe un tryboot.txt ajeno al paquete.")
+        if not cmdline_path.is_file():
+            raise ValueError(f"Falta el archivo de parámetros del kernel: {cmdline}")
+        return cmdline_path
+
+    def legacy_module_link(self):
+        modules = MODULE_DIRECTORY / self.release
+        packaged = PACKAGED_MODULE_DIRECTORY / self.release
+        if not packaged.is_dir():
+            raise ValueError(f"Faltan los módulos de {self.release} en {PACKAGED_MODULE_DIRECTORY}.")
+        if modules.resolve() == packaged.resolve():
+            return None
+        if os.path.lexists(modules):
+            raise ValueError(f"Ya existe un directorio de módulos ajeno al paquete: {modules}")
+        return modules
 
     def owned_slot(self):
         marker = self.slot / ".kernel-release"
         return marker.is_file() and marker.read_text().strip() == self.release
 
     def stage(self, buttons=False):
-        self.test_config()
+        cmdline = self.test_config()
         mode = "buttons" if buttons else "manual"
         if self.slot.exists():
             if not self.owned_slot():
@@ -185,6 +283,9 @@ class BootInstallation:
             if not mode_file.is_file() or mode_file.read_text().strip() != mode:
                 raise ValueError("Ya hay un arranque preparado en otro modo. Retíralo antes de volver a preparar.")
         else:
+            legacy_link = self.legacy_module_link()
+            if legacy_link:
+                legacy_link.symlink_to(PACKAGED_MODULE_DIRECTORY / self.release, target_is_directory=True)
             subprocess.run(["depmod", "-a", self.release], check=True)
             with tempfile.TemporaryDirectory(prefix=".uconsole-suspend-", dir=self.boot) as temporary:
                 slot = Path(temporary) / BOOT_SLOT
@@ -194,7 +295,7 @@ class BootInstallation:
                     if not (overlays / overlay.name).exists():
                         shutil.copyfile(overlay, overlays / overlay.name)
                 subprocess.run(["mkinitramfs", "-o", slot / "initramfs_2712", self.release], check=True)
-                arguments = (self.boot / "cmdline.txt").read_text().strip()
+                arguments = cmdline.read_text().strip()
                 arguments += " mem_sleep_default=deep"
                 if not buttons:
                     arguments += " uconsole_suspend.manual=1"
@@ -222,7 +323,8 @@ class BootInstallation:
         if not all(ok for ok, _ in results):
             marker.unlink(missing_ok=True)
             raise ValueError(f"La verificación falló. Informe en {REPORT_DIRECTORY}/verify-{stamp}.txt")
-        atomic_write(marker, f"{self.release}\n{read_text(BOOT_ID)}\n{stamp}\n")
+        if suspend:
+            atomic_write(marker, f"{self.release}\n{read_text(BOOT_ID)}\n{stamp}\n")
         print("Verificación correcta.")
 
     def finalize(self):
@@ -264,6 +366,10 @@ class BootInstallation:
             self.tryboot.unlink()
         if self.owned_slot():
             shutil.rmtree(self.slot)
+        modules = MODULE_DIRECTORY / self.release
+        if MODULE_DIRECTORY.resolve() != PACKAGED_MODULE_DIRECTORY.resolve() and modules.is_symlink() and \
+                modules.readlink() == PACKAGED_MODULE_DIRECTORY / self.release:
+            modules.unlink()
         os.sync()
 
 
@@ -280,7 +386,7 @@ def main():
         if os.geteuid() != 0:
             raise ValueError("Ejecuta este comando con sudo.")
         if not BOOT_DIRECTORY.is_mount():
-            raise ValueError(f"Monta primero la partición de arranque en {BOOT_DIRECTORY}.")
+            raise ValueError("Monta primero la partición de firmware en /boot/firmware o /boot.")
         if action == "stage":
             compatible = (DEVICE_TREE / "compatible").read_bytes().split(b"\0")
             if not any(model in compatible for model in (

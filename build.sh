@@ -9,11 +9,11 @@ downloads=$work/downloads
 linux_commit=ca2a655ab584baa5b7b284ed3b1e0db0a56dc37a
 tfa_commit=96922f8b04da6d00f84cc6e92cab1aecdfa5d781
 package=uconsole-cm5-suspend
-package_version=7.3.7+20261202-4
+package_version=7.3.7+20261202-5
 upstream_release=uconsole-pi-kernel-7.3.7_p20261202-r2
 published=kernel-cm5-7.3.7_p20261202-r2.tar.xz
 published_sha256=9aa0120cc52e9d120116164f5ae025e64abd7f0d91ee5539597595809a286814
-mode=${1:---published}
+mode=${1:---from-source}
 
 case $mode in
     --published|--prepare|--from-source) ;;
@@ -113,7 +113,7 @@ else
     fi
     make -C "$linux" O="$output" ARCH=arm64 olddefconfig
     for option in CONFIG_SUSPEND=y CONFIG_ARM64_4K_PAGES=y CONFIG_MFD_AXP20X_I2C=y \
-        CONFIG_RTC_DRV_RPI=y CONFIG_BLK_DEV_INITRD=y CONFIG_MT7921U=m; do
+        CONFIG_RTC_DRV_RPI=y CONFIG_BLK_DEV_INITRD=y CONFIG_MT7921U=m CONFIG_SECURITY_APPARMOR=y; do
         grep -qxF "$option" "$output/.config" || { echo "Falta $option en la configuración final." >&2; exit 1; }
     done
     make -C "$linux" O="$output" ARCH=arm64 -j "$jobs" Image modules dtbs
@@ -140,7 +140,7 @@ if [[ $mode == --published ]]; then
     cp -a "$binary/lib/modules/$release" "$staging/usr/lib/modules/"
     install -m644 "$overlays/README" "$firmware/overlays/README"
 else
-    make -C "$linux" O="$output" ARCH=arm64 INSTALL_MOD_PATH="$staging/usr" \
+    make -C "$linux" O="$output" ARCH=arm64 -j "$jobs" INSTALL_MOD_PATH="$staging/usr" \
         INSTALL_MOD_STRIP=1 DEPMOD=true modules_install
     install -m644 "$linux/arch/arm/boot/dts/overlays/README" "$firmware/overlays/README"
     install -m644 "$output/.config" "$doc/kernel.config"
@@ -153,6 +153,9 @@ done
 install -m644 "$image" "$firmware/kernel_2712.img"
 install -m644 "$dtbs"/bcm2712-rpi-cm5*.dtb "$firmware/"
 install -m644 "$overlays"/*.dtbo "$firmware/overlays/"
+if [[ -f $overlays/overlay_map.dtb ]]; then
+    install -m644 "$overlays/overlay_map.dtb" "$firmware/overlays/"
+fi
 install -m644 "$tfa/build/rpi5/release/bl31.bin" "$firmware/bl31-cm5.bin"
 overlay=$firmware/overlays/clockworkpi-uconsole-cm5.dtbo
 pmic=$(fdtget -t s "$overlay" /__symbols__ axp22x)
@@ -173,12 +176,14 @@ install -m644 packaging/80-uconsole-cm5-suspend.rules "$udev/"
 ln -s ../../uconsole-cm5-suspend/power-button "$systemd/system-sleep/uconsole-cm5-suspend"
 printf '%s\n' "$release" > "$data/kernel-release"
 
+installed_size=$(du -sk "$staging" | cut -f1)
 cat > "$staging/DEBIAN/control" <<EOF
 Package: $package
 Version: $package_version
 Architecture: arm64
 Maintainer: uConsole Suspend maintainers <uconsole-suspend@localhost>
-Depends: python3 (>= 3.9), initramfs-tools, kmod, systemd (>= 256), udev
+Installed-Size: $installed_size
+Depends: python3 (>= 3.9), initramfs-tools, kmod, systemd (>= 244), udev
 Description: Experimental suspend-to-RAM kernel and TF-A for uConsole CM5
  Alternate Linux and Arm Trusted Firmware for the ClockworkPi uConsole with
  Raspberry Pi Compute Module 5. Boot testing is opt-in through tryboot.

@@ -33,8 +33,24 @@ def run(*args, cwd=None):
 
 
 def digest(path):
+    checksum = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(block)
+    return checksum.hexdigest()
+
+
+def check_host():
+    if run("dpkg", "--print-architecture") != "arm64":
+        raise ValueError("El paquete requiere un sistema APT ARM64.")
+    if int(run("systemctl", "--version").split()[1]) < 244:
+        raise ValueError("Se requiere systemd 244 o posterior para las condiciones de arranque.")
+    info = Path("/etc/os-release")
+    if info.is_file():
+        for line in info.read_text().splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip('"')
+    return "Linux ARM64 con APT y systemd"
 
 
 def device_int(path):
@@ -55,7 +71,7 @@ def check_boot(package):
     if boot_mode not in (1, 6):
         raise ValueError(f"Se requiere arrancar directamente desde SD, eMMC o NVMe. Modo activo: {boot_mode:#x}")
     if not BOOT.is_mount():
-        raise ValueError(f"La partición de firmware no está montada en {BOOT}.")
+        raise ValueError("La partición de firmware debe estar montada en /boot/firmware o /boot.")
     if "ro" in run("findmnt", "-n", "-o", "OPTIONS", "--target", BOOT).split(","):
         raise ValueError("La partición de firmware está montada en solo lectura.")
     pending = [name for name in ("pieeprom.upd", "pieeprom.bin", "recovery.bin") if (BOOT / name).exists()]
@@ -66,8 +82,8 @@ def check_boot(package):
         raise ValueError("No se encontró la alarma de rtc0.")
     firmware = package / "firmware"
     firmware_size = sum(path.stat().st_size for path in firmware.rglob("*") if path.is_file())
-    current_initramfs = max((p.stat().st_size for p in BOOT.glob("initramfs*")), default=0)
-    reserve = firmware_size + max(64 * 1024**2, 2 * current_initramfs)
+    current_initramfs = max((p.stat().st_size for p in (*BOOT.glob("initramfs*"), *BOOT.glob("initrd.img*"))), default=0)
+    reserve = firmware_size + max(32 * 1024**2, current_initramfs) + 8 * 1024**2
     if shutil.disk_usage(BOOT).free < reserve:
         raise ValueError(f"La partición de arranque requiere al menos {reserve // 1024**2 + 1} MiB libres para el ensayo.")
     return model, boot_mode
@@ -76,7 +92,7 @@ def check_boot(package):
 REX_AUDIO_UNIT = "clockworkpi-audio-patch.service"
 AUDIO_DROPIN = Path("systemd/system", REX_AUDIO_UNIT + ".d", "60-uconsole-cm5-suspend.conf")
 # Sections of config.txt that the firmware applies on a CM5.
-CM5_SECTIONS = {"all", "pi5", "cm5", "board-type=0x18"}
+CM5_SECTIONS = boot_code["CM5_SECTIONS"]
 
 
 def gpio11_settings(config):
@@ -86,8 +102,15 @@ def gpio11_settings(config):
         line = line.split("#", 1)[0].strip()
         if line.startswith("[") and line.endswith("]"):
             section = line[1:-1].strip().lower()
-        elif section in CM5_SECTIONS and re.match(r"gpio\s*=\s*([0-9,-]+,)?11(\s*[=,-]|$)", line):
-            found.append(f"[{section}] {line}")
+        elif section in CM5_SECTIONS:
+            match = re.match(r"gpio\s*=\s*([\d,\s-]+)=", line)
+            if not match:
+                continue
+            for item in match.group(1).split(","):
+                bounds = [part.strip() for part in item.split("-")]
+                if len(bounds) <= 2 and all(bound.isdigit() for bound in bounds) and int(bounds[0]) <= 11 <= int(bounds[-1]):
+                    found.append(f"[{section}] {line}")
+                    break
     return found
 
 
@@ -96,14 +119,13 @@ def check_audio(package, report):
     # experimental kernel's ASoC driver owns that pin. Both at once leave the amplifier on in silence.
     kernel = Path("/proc/version").read_text()
     rex_kernel = "rex@" in kernel
-    unit = next((Path(d, REX_AUDIO_UNIT) for d in ("/etc/systemd/system", "/usr/lib/systemd/system")
-                 if Path(d, REX_AUDIO_UNIT).is_file()), None)
+    unit = boot_code["rex_audio_unit"]()
     report.append(f"OK Kernel activo {os.uname().release}" + (" (imagen de Rex)." if rex_kernel else "."))
     if unit is None:
         report.append("OK No hay servicio de audio de Rex; el kernel de prueba controlará el amplificador.")
     else:
         state = subprocess.run(["systemctl", "is-active", REX_AUDIO_UNIT], text=True,
-                               capture_output=True).stdout.strip()
+                               capture_output=True).stdout.strip() or "estado no disponible"
         if not (package.parent / AUDIO_DROPIN).is_file():
             raise ValueError(f"{unit} controla GPIO11 y el paquete no trae {AUDIO_DROPIN.name}. "
                              "Compila una versión del paquete que lo incluya.")
@@ -111,7 +133,8 @@ def check_audio(package, report):
                       "sigue activo con tu kernel habitual.")
         if os.uname().release == (package / "kernel-release").read_text().strip() and state == "active":
             report.append(f"AVISO {REX_AUDIO_UNIT} está activo con el kernel de prueba. Reinicia tras instalar el paquete.")
-    for setting in gpio11_settings((BOOT / "config.txt").read_text()):
+    lines, _ = boot_code["BootInstallation"](BOOT, package).config_files(ignore_managed=True)
+    for setting in gpio11_settings("\n".join(lines)):
         report.append(f"AVISO config.txt fija GPIO11 en una sección que aplica al CM5: {setting}")
     if shutil.which("pinctrl"):
         try:
@@ -121,10 +144,11 @@ def check_audio(package, report):
 
 
 def fingerprint(package):
-    boot_files = {}
-    for name in ("config.txt", "cmdline.txt", "tryboot.txt"):
-        path = BOOT / name
-        boot_files[name] = digest(path) if path.is_file() else None
+    installation = boot_code["BootInstallation"](BOOT, package)
+    cmdline = installation.test_config()
+    _, configs = installation.config_files()
+    boot_files = {str(path.relative_to(BOOT.resolve())): digest(path) for path in (*configs, cmdline)}
+    boot_files["tryboot.txt"] = digest(installation.tryboot) if installation.tryboot.is_file() else None
     files = ("firmware/kernel_2712.img", "firmware/bl31-cm5.bin",
              "firmware/overlays/clockworkpi-uconsole-cm5.dtbo", "kernel-release")
     return {
@@ -167,7 +191,14 @@ def eeprom_backup(directory, report):
     report.append(f"OK EEPROM {timestamp:%Y-%m-%d %H:%M:%S UTC} · {version}")
     (directory / "eeprom-version.txt").write_text(f"{timestamp.isoformat()}\n{version}\n")
     config = directory / "eeprom-config.txt"
-    config.write_text(run("vcgencmd", "bootloader_config") + "\n")
+    for cmd in (("rpi-eeprom-config",), ("vcgencmd", "bootloader_config")):
+        try:
+            configuration = run(*cmd)
+            if configuration:
+                config.write_text(configuration + "\n")
+                break
+        except (OSError, subprocess.SubprocessError):
+            continue
     if os.geteuid() == 0 and shutil.which("rpi-eeprom-ab"):
         dump = directory / "eeprom-completo.bin"
         try:
@@ -178,6 +209,9 @@ def eeprom_backup(directory, report):
             return
         except (OSError, ValueError, subprocess.SubprocessError):
             dump.unlink(missing_ok=True)
+    if not config.is_file():
+        report.append("AVISO Se guardó la versión del EEPROM. Las herramientas disponibles no pudieron leer su configuración.")
+        return
     # The recovery image is built offline from an exact shipped firmware revision.
     for base in Path("/usr/lib/firmware/raspberrypi/bootloader-2712").glob(f"*/pieeprom-{timestamp:%Y-%m-%d}.bin"):
         signature = f"READONLYVER {timestamp:%Y/%m/%d %H:%M:%S} {version[:8]} ".encode()
@@ -227,15 +261,11 @@ def main():
         try:
             with tempfile.TemporaryDirectory(prefix="uconsole-preflight-") as work:
                 package = package_data(args.package, Path(work))
-                if run("dpkg", "--print-architecture") != "arm64" or \
-                   not re.search(r'^VERSION_ID="?13"?$', Path("/etc/os-release").read_text(), re.M):
-                    raise ValueError("El instalador está preparado para Debian 13 ARM64.")
-                if int(run("systemctl", "--version").split()[1]) < 256:
-                    raise ValueError("Se requiere systemd 256 o posterior.")
+                distribution = check_host()
                 model, mode_number = check_boot(package)
                 check_audio(package, report)
                 state = fingerprint(package)
-                report.append(f"OK {model} · Debian 13 ARM64 · modo de arranque {mode_number:#x}.")
+                report.append(f"OK {model} · {distribution} ARM64 · modo de arranque {mode_number:#x}.")
                 report.append("OK El EEPROM anuncia suspend-to-ram=1. Falta verificar la reanudación en hardware.")
         except errors as error:
             report.append(f"ERROR Comprobación previa · {error}")
@@ -243,7 +273,8 @@ def main():
             if not BOOT.is_mount():
                 raise ValueError("La partición de arranque no está montada.")
             archive(backup, "boot-firmware.tar.gz", BOOT, ".")
-            archive(backup, "modulos-activos.tar.gz", "/usr/lib/modules", os.uname().release)
+            modules = Path("/lib/modules", os.uname().release).resolve()
+            archive(backup, "modulos-activos.tar.gz", modules.parent, modules.name)
             archive(backup, "configuracion.tar.gz", "/", *(p for p in CONFIG_FILES if Path("/", p).exists()))
             eeprom_backup(backup, report)
             if backing_disk(backup) == backing_disk(BOOT):

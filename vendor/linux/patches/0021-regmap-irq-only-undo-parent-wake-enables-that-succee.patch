@@ -23,7 +23,7 @@ behaviour does not change: the parent never accepted the wake source.
  
  	void *status_reg_buf;
  	unsigned int *main_status_buf;
-@@ -194,13 +196,21 @@
+@@ -194,13 +196,22 @@
  	if (d->chip->runtime_pm)
  		pm_runtime_put(map->dev);
  
@@ -37,7 +37,9 @@ behaviour does not change: the parent never accepted the wake source.
 +	 */
 +	if (d->wake_count < 0) {
 +		for (i = d->wake_count; i < 0 && d->parent_wake_depth; i++) {
- 			disable_irq_wake(d->irq);
+-			disable_irq_wake(d->irq);
++			if (disable_irq_wake(d->irq))
++				break;
 -	else if (d->wake_count > 0)
 +			d->parent_wake_depth--;
 +		}

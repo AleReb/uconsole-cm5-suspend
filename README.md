@@ -1,21 +1,22 @@
 # Suspensión a RAM para uConsole CM5
 
-Paquete experimental para el ClockworkPi uConsole con Raspberry Pi Compute Module 5 y **Debian 13 ARM64**. Combina Linux **7.3.7 de 4 KiB** y TF‑A `bl31-cm5.bin` con la corrección de PSCI para los núcleos secundarios. El paquete prepara un arranque de prueba por `tryboot` y permite seleccionar el kernel más adelante. [Versión del kernel](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [Corrección de TF‑A](https://github.com/raspberrypi/arm-trusted-firmware/pull/2)
+Paquete experimental para el **ClockworkPi uConsole con Raspberry Pi Compute Module 5** y las imágenes ARM64 de Rex que usan APT y systemd. Combina Linux **7.3.7 de 4 KiB**, el parche 0021 para los avisos de IRQ al reanudar y TF‑A `bl31-cm5.bin` con la corrección de PSCI para los núcleos secundarios. El paquete prepara un arranque de prueba por `tryboot` y permite seleccionar el kernel más adelante. [Imágenes de Rex](https://images.ak-rex.com/) · [Versión base del kernel](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [Corrección de TF‑A](https://github.com/raspberrypi/arm-trusted-firmware/pull/2)
 
 ## Botón de encendido
 
-| Pulsación | Acción en Debian |
+| Pulsación | Acción en las imágenes compatibles |
 |---|---|
 | Corta, con el equipo encendido | Suspende a RAM en modo `deep`. |
 | Corta, con el equipo suspendido | Despierta en el siguiente sondeo del RTC, normalmente en hasta cinco segundos. |
 | Larga, a partir de 2,5 segundos | Solicita un apagado ordenado mediante `systemctl poweroff`. Si la pulsación despierta el equipo, espera a que systemd complete su transición de reanudación. |
 | Mantenida durante 10 segundos | Corte de energía por hardware. Resérvalo para recuperar un sistema bloqueado. |
 
-**La prueba del foro se hizo en Gentoo.** El autor verificó el kernel de 4 KiB, el despertar del AXP228 mediante sondeos del RTC y la suspensión del NVMe entre sondeos. Su overlay asigna la pulsación corta a la pantalla y la larga a suspender. Este repositorio conserva los parches del kernel y adapta las dos pulsaciones para Debian con un overlay y un servicio de systemd. El servicio selecciona `mem` y `deep` en la configuración temporal de systemd e ignora la pulsación corta que se entrega durante o inmediatamente después de despertar. [Prueba original en Gentoo](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114) · [Asignación original](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [Configuración de suspensión de Debian 13](https://manpages.debian.org/trixie/systemd/systemd-sleep.conf.5.en.html)
+**La prueba del foro se hizo en Gentoo.** El autor verificó el kernel de 4 KiB, el despertar del AXP228 mediante sondeos del RTC y la suspensión del NVMe entre sondeos. Su overlay asigna la pulsación corta a la pantalla y la larga a suspender. Este repositorio conserva los parches del kernel y adapta las dos pulsaciones a las imágenes con systemd. El arranque selecciona `deep` en el kernel y el servicio configura `mem` en systemd. El servicio también ignora la pulsación corta que se entrega durante o inmediatamente después de despertar. [Prueba original en Gentoo](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114) · [Asignación original](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [Configuración de suspensión de systemd](https://manpages.debian.org/trixie/systemd/systemd-sleep.conf.5.en.html)
 
 ## Requisitos para probar
 
-- El uConsole ya arranca con el overlay `clockworkpi-uconsole-cm5`. La partición de firmware está montada en `/boot/firmware` y usa el `cmdline.txt` habitual.
+- El uConsole ya arranca con el overlay `clockworkpi-uconsole-cm5`. La partición de firmware está montada en `/boot/firmware` o `/boot`. El instalador sigue los archivos `include` y conserva el archivo de parámetros del CM5.
+- El sistema usa APT ARM64, Python 3.9 o posterior, `initramfs-tools` y systemd 244 o posterior. El mismo instalador cubre las imágenes de Rex que reúnen estos requisitos, incluidas sus bases Debian 12/13, Ubuntu 24.04 y otras variantes APT como Kali y Parrot. Se probó físicamente el kernel base en Debian 13. Las demás imágenes requieren su propio ensayo de `tryboot`. [Imágenes de uConsole de Rex](https://forum.clockworkpi.com/t/updated-images-for-new-uconsole-screens/21666)
 - El bootloader activo anuncia `suspend-to-ram=1`. Puedes comprobarlo con el comando de abajo. Raspberry Pi documenta una reescritura completa para su versión preliminar. Consulta el procedimiento específico de CM5 si tu EEPROM carece del soporte. [Anuncio de Raspberry Pi](https://www.raspberrypi.com/news/suspend-to-ram-comes-to-raspberry-pi-5/)
 - SD, eMMC o NVMe con arranque directo del firmware de Raspberry Pi. El instalador admite el modo `tryboot.txt` en la misma partición y detecta configuraciones conocidas con `autoboot.txt`, imágenes de arranque y otros archivos `tryboot.txt` ya en uso. [Arranque de prueba de Raspberry Pi](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
 - Para la primera prueba usa una instalación de repuesto y guarda el trabajo. Los controladores DKMS se deben compilar para la nueva versión si tu instalación depende de ellos. El paquete trae los módulos de Linux, incluido `mt7921u` para el Wi‑Fi del MediaTek. Conserva la regla udev que tengas configurada para ese adaptador.
@@ -28,40 +29,36 @@ El valor esperado es `00 00 00 01`.
 
 ## Crear el paquete
 
-En un sistema Debian ARM64, instala las herramientas de compilación si te faltan y ejecuta lo siguiente desde el repositorio. La compilación rápida reutiliza el kernel publicado de 4 KiB, verifica el SHA-256 y compila TF‑A localmente. El `.deb` y su suma quedan en `dist/`.
+En un sistema APT ARM64, instala las herramientas de compilación si te faltan y ejecuta lo siguiente desde el repositorio. La compilación predeterminada verifica las fuentes, aplica los 18 parches de uConsole y el parche 0021, y construye Linux y TF‑A. El `.deb` y su suma quedan en `dist/`.
 
 ```sh
 sudo apt install build-essential curl patch xz-utils dpkg-dev device-tree-compiler
+sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-config rsync zstd
 ./build.sh
 ```
 
-Para descargar y verificar las fuentes y comprobar que aplican los **18 parches de Linux del autor y el parche local `0021`** y el parche de TF‑A, usa `./build.sh --prepare`. Para compilar también Linux desde la revisión fijada, instala las dependencias siguientes y ejecuta `./build.sh --from-source`. `JOBS=2` limita el número de trabajos simultáneos si la compilación compite por memoria con otras aplicaciones.
-
-```sh
-sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-config rsync zstd
-./build.sh --from-source
-```
+`./build.sh --prepare` verifica y aplica la serie sin compilar. `--published` genera una variante de comparación con el binario anterior al parche 0021. `JOBS=2` limita el trabajo simultáneo cuando otras aplicaciones necesitan memoria.
 
 `python3 -m unittest discover -s tests` comprueba la lógica del botón con eventos simulados.
 
 ## Comprobación y respaldo previos
 
-Desde el repositorio, ejecuta `./install.sh` para revisar el equipo, el `.deb`, el RTC y la capacidad `suspend-to-ram=1` del EEPROM. El respaldo incluye el contenido de `/boot/firmware`, los módulos activos, la configuración de arranque, energía y udev, y los datos del EEPROM. El script compara las copias con el origen y genera `SHA256SUMS`. Usa `--backup-dir /ruta/al/disco-externo` para conservar la copia fuera del disco de arranque. Con privilegios, intenta leer el EEPROM completo. Si el volcado falla, busca la imagen oficial de la misma revisión y la combina con la configuración activa en un archivo para recuperar manualmente. Esa imagen reconstruida no es un volcado físico. [Herramienta de lectura del EEPROM](https://github.com/raspberrypi/utils/tree/master/rpieepromab) · [Recuperación de un Compute Module](https://www.raspberrypi.com/documentation/computers/compute-module.html#flash-compute-module-bootloader-eeprom)
+Desde el repositorio, ejecuta `./install.sh` para revisar el equipo, el `.deb`, el RTC y la capacidad `suspend-to-ram=1` del EEPROM. El respaldo incluye la partición de firmware, los módulos activos, la configuración de arranque, energía y udev, y los datos del EEPROM. El script compara las copias con el origen y genera `SHA256SUMS`. Usa `--backup-dir /ruta/al/disco-externo` para conservar la copia fuera del disco de arranque. Con privilegios, intenta leer el EEPROM completo. Si el volcado falla y la configuración está disponible, busca la imagen oficial de la misma revisión y la combina con la configuración activa para recuperación manual. [Herramienta de lectura del EEPROM](https://github.com/raspberrypi/utils/tree/master/rpieepromab) · [Recuperación de un Compute Module](https://www.raspberrypi.com/documentation/computers/compute-module.html#flash-compute-module-bootloader-eeprom)
 
 ## Instalar y probar
 
 El primer ensayo usa **suspensión manual** y deja desactivado el servicio del botón. `--apply` vuelve a comprobar el equipo, crea el respaldo, instala el paquete y prepara `tryboot`. `--tryboot` es opcional y reinicia una sola vez con el kernel de prueba al terminar; sin esa opción, reinicia tú con `sudo reboot '0 tryboot'`.
 
-La comprobación previa también revisa el audio. En la imagen de Rex, `clockworkpi-audio-patch.service` fuerza el amplificador (GPIO11) con `pinctrl`, mientras que el kernel de prueba lo controla con su driver de audio. El paquete omite ese servicio solo con el kernel de prueba. Si el servicio existe y el paquete no trae esa exclusión, la comprobación se detiene. También avisa si `config.txt` fija GPIO11 en una sección que aplica al CM5 y muestra el estado actual del pin. Usa `--package RUTA.deb` si hay varias compilaciones en `dist/`.
+La comprobación previa también revisa el audio. En la imagen de Rex, `clockworkpi-audio-patch.service` fuerza el amplificador (GPIO11) con `pinctrl`, mientras que el kernel de prueba lo controla con su driver de audio. El paquete omite ese servicio solo con el kernel de prueba. Si el servicio existe y el paquete no trae esa exclusión, la comprobación se detiene. También avisa si la configuración del firmware fija GPIO11 en una sección que aplica al CM5 y muestra el estado actual del pin. El instalador elige la versión más reciente en `dist/`. `--package RUTA.deb` permite seleccionar otra.
 
 ```sh
 ./install.sh
 sudo ./install.sh --apply --tryboot
 ```
 
-Si solo tienes el `.deb`, instálalo con `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-4_arm64.deb` y ejecuta `sudo uconsole-suspend-boot stage`. `stage` exige un respaldo válido antes de escribir en `/boot/firmware`, genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A bajo `/boot/firmware/uconsole-suspend/`. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
+Si solo tienes el `.deb`, instálalo con `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-5+source_arm64.deb` y ejecuta `sudo uconsole-suspend-boot stage`. `stage` exige un respaldo válido antes de escribir en la partición de firmware. Genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A en el directorio `uconsole-suspend/` de esa partición. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
 
-Después del arranque comprueba `uname -r`, `/sys/power/state` y `/sys/power/mem_sleep`. El binario publicado debe indicar `7.3.7-uconsole-cm5`, `mem` debe aparecer entre los estados y `[deep]` debe ser el modo seleccionado. Guarda el trabajo y programa un despertar con el RTC antes de suspender:
+Después del arranque comprueba `uname -r`, `/sys/power/state` y `/sys/power/mem_sleep`. La compilación con el parche 0021 debe indicar `7.3.7-uconsole-cm5-suspend`, `mem` debe aparecer entre los estados y `[deep]` debe ser el modo seleccionado. Guarda el trabajo y programa un despertar con el RTC antes de suspender:
 
 ```sh
 sudo rtcwake -m no -s 45
@@ -84,7 +81,7 @@ sudo ./install.sh --finalize
 
 `--finalize` revisa la suspensión `deep`, el servicio del botón, que el servicio de audio de Rex esté omitido, el amplificador en reposo, el teclado, el Wi-Fi, el sistema raíz, la pantalla, la batería y la tarjeta de sonido. Después suspende el equipo 20 segundos con una alarma del RTC y repite las comprobaciones al despertar, incluidos los errores nuevos del kernel. Ignora los errores conocidos que aparecen en cada arranque: el Bluetooth MediaTek bloqueado por udev y el reintento de enumeración del UB500. Si todo pasa, añade el bloque de arranque a `config.txt`. El informe queda en `/var/log/uconsole-cm5-suspend/`. `sudo uconsole-suspend-boot verify --no-suspend` revisa lo mismo sin suspender.
 
-El kernel principal usa la copia de `cmdline.txt` hecha al preparar la prueba. Si cambias `cmdline.txt` después, vuelve a preparar y a verificar.
+El kernel principal usa la copia del archivo de parámetros hecha al preparar la prueba. Si cambias ese archivo después, vuelve a preparar y a verificar.
 
 ### Ensayos en Debian 13
 
@@ -99,9 +96,9 @@ En Debian seguía activo `clockworkpi-audio-patch.service`, que fuerza GPIO11 a 
 ### Corrección y comprobaciones
 
 - El `.deb` incluye una condición de systemd que omite `clockworkpi-audio-patch.service` cuando se ejecuta `7.3.7-uconsole-cm5` o `7.3.7-uconsole-cm5-suspend`. En un arranque con el kernel de Rex se aplica la política normal de ese servicio. [Condiciones de unidades systemd](https://manpages.debian.org/trixie/systemd/systemd.unit.5.en.html#ConditionKernelVersion=)
-- Recompila con `./build.sh`. Si el kernel experimental está en uso, vuelve al arranque normal antes de instalar la actualización. Con versiones anteriores en `dist/`, selecciona el archivo explícitamente con `sudo ./install.sh --apply --package dist/uconsole-cm5-suspend_7.3.7+20261202-4_arm64.deb`.
+- Si el kernel experimental está en uso, vuelve al arranque normal antes de instalar la actualización. Con varias versiones en `dist/`, selecciona el paquete compilado con `sudo ./install.sh --apply --buttons --tryboot --package dist/uconsole-cm5-suspend_7.3.7+20261202-5+source_arm64.deb`.
 - En el siguiente `tryboot`, comprueba que `systemctl is-active clockworkpi-audio-patch.service` devuelva `inactive`. Usa `sudo pinctrl get 11` para comprobar el pin en reposo y durante una reproducción controlada. Repite un ciclo con RTC y uno con el botón antes de configurar la suspensión por inactividad.
-- El parche `0021` corrige el aviso `Unbalanced IRQ 172 wake disable`. La IRQ 172 es la línea del AXP228 en GPIO2 del RP1, cuyo controlador no admite interrupciones de despertar. `regmap-irq` ignoraba el error al activar el despertar en esa línea y luego lo desactivaba al reanudar. El parche solo deshace las activaciones aceptadas y no cambia el despertar, que sigue dependiendo del sondeo del RTC. Solo se aplica con `./build.sh --from-source`, porque el modo rápido usa el kernel publicado.
+- El parche `0021` aborda el aviso `Unbalanced IRQ 172 wake disable`. La IRQ 172 es la línea del AXP228 en GPIO2 del RP1, cuyo controlador no admite interrupciones de despertar. `regmap-irq` ignoraba el error al activar el despertar en esa línea y luego lo desactivaba al reanudar. El parche contabiliza las activaciones que acepta el controlador. El despertar sigue dependiendo del sondeo del RTC. La reaparición del aviso en una compilación con 0021 impide que `--finalize` la deje como principal.
 - Antes del parche `0021`, el aviso persistió con el audio corregido. La traza pasa por `axp20x_pek_resume` y `axp20x_ac_power_resume` y apunta a la IRQ del AXP228. Al reportarlo al autor, adjunta la traza de `journalctl -k -b`, identifica la versión del kernel y del EEPROM, y menciona que el equipo reanudó en ambos casos. [Hilo original](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)
 
 Cuando la prueba resulte satisfactoria, puedes seleccionar el kernel de forma persistente con `sudo uconsole-suspend-boot enable`. Para volver al kernel habitual y retirar el paquete, ejecuta:

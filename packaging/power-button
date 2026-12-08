@@ -59,6 +59,7 @@ def handle_event(event):
         if not MEM_SLEEP.is_file() or not any(mode.strip("[]") == "deep" for mode in MEM_SLEEP.read_text().split()):
             print("El kernel no ofrece el modo deep.", file=sys.stderr, flush=True)
             return False
+        MEM_SLEEP.write_text("deep\n")
         subprocess.run(["/usr/bin/systemctl", "suspend"], check=False)
     elif code == LONG_PRESS:
         # A long press can wake the box. Wait for systemd's resume hooks before shutting down.
@@ -76,7 +77,7 @@ def watch(device):
     with open(device, "rb", buffering=0) as events:
         fcntl.ioctl(events, EVIOCSCLOCKID, struct.pack("@i", time.CLOCK_MONOTONIC))
         SLEEP_CONF.parent.mkdir(parents=True, exist_ok=True)
-        SLEEP_CONF.write_text("[Sleep]\nSuspendState=mem\nMemorySleepMode=deep\n")
+        SLEEP_CONF.write_text("[Sleep]\nSuspendState=mem\n")
         while event := events.read(INPUT_EVENT.size):
             if handle_event(INPUT_EVENT.unpack(event)):
                 break

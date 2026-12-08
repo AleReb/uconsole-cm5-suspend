@@ -34,20 +34,6 @@ while (($#)); do
     esac
 done
 
-if [[ -z $package ]]; then
-    shopt -s nullglob
-    packages=(dist/uconsole-cm5-suspend_*_arm64.deb)
-    if ((${#packages[@]} != 1)); then
-        echo 'Compila el paquete con ./build.sh o selecciona el archivo con --package.' >&2
-        exit 1
-    fi
-    package=${packages[0]}
-fi
-package=$(realpath -- "$package")
-preflight=(./packaging/uconsole-suspend-preflight --package "$package")
-if [[ -n $backup_dir ]]; then
-    preflight+=(--backup-dir "$backup_dir")
-fi
 if $finalize; then
     if $apply || $tryboot; then
         echo '--finalize se usa solo, desde el kernel de prueba.' >&2
@@ -60,6 +46,28 @@ if $finalize; then
     echo 'Guarda tu trabajo: el equipo se suspenderá unos 20 segundos.'
     exec /usr/sbin/uconsole-suspend-boot finalize
 fi
+
+if [[ -z $package ]]; then
+    shopt -s nullglob
+    latest_version=
+    for candidate in dist/uconsole-cm5-suspend_*_arm64.deb; do
+        version=$(dpkg-deb -f "$candidate" Version)
+        if [[ -z $latest_version ]] || dpkg --compare-versions "$version" gt "$latest_version"; then
+            package=$candidate
+            latest_version=$version
+        fi
+    done
+    if [[ -z $package ]]; then
+        echo 'Compila el paquete con ./build.sh o selecciona el archivo con --package.' >&2
+        exit 1
+    fi
+fi
+package=$(realpath -- "$package")
+preflight=(./packaging/uconsole-suspend-preflight --package "$package")
+if [[ -n $backup_dir ]]; then
+    preflight+=(--backup-dir "$backup_dir")
+fi
+
 if $tryboot && ! $apply; then
     echo '--tryboot requiere --apply.' >&2
     exit 2
