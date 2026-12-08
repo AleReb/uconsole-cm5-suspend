@@ -58,7 +58,7 @@ sudo ./install.sh --apply
 sudo reboot '0 tryboot'
 ```
 
-Si solo tienes el `.deb`, instálalo con `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-3_arm64.deb` y ejecuta `sudo uconsole-suspend-boot stage`. `stage` exige un respaldo válido antes de escribir en `/boot/firmware`, genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A bajo `/boot/firmware/uconsole-suspend/`. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
+Si solo tienes el `.deb`, instálalo con `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-4_arm64.deb` y ejecuta `sudo uconsole-suspend-boot stage`. `stage` exige un respaldo válido antes de escribir en `/boot/firmware`, genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A bajo `/boot/firmware/uconsole-suspend/`. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
 
 Después del arranque comprueba `uname -r`, `/sys/power/state` y `/sys/power/mem_sleep`. El binario publicado debe indicar `7.3.7-uconsole-cm5`, `mem` debe aparecer entre los estados y `[deep]` debe ser el modo seleccionado. Guarda el trabajo y programa un despertar con el RTC antes de suspender:
 
@@ -72,11 +72,20 @@ Comprueba pantalla, teclado, NVMe, Wi-Fi y audio al volver. Después de validar 
 
 ### Ensayos en Debian 13
 
-En el CM5 Rev 1.0 con arranque NVMe y EEPROM del 2 de diciembre de 2026, el registro confirmó dos ciclos `deep` con alarma RTC de 45 y 15 segundos. Entre la entrada y la salida registradas pasaron 49 y 20 segundos. Se oyó un chasquido en los parlantes durante los sondeos del RTC en ambos ensayos, incluido el segundo con `Speaker Switch` de ALSA apagado. Ambos ciclos registraron `Unbalanced IRQ 172 wake disable` en la reanudación del AXP228. Estos hallazgos quedan pendientes antes de habilitar la suspensión por inactividad.
+En el CM5 Rev 1.0 con arranque NVMe y EEPROM del 2 de diciembre de 2026, el registro confirmó dos ciclos `deep` con alarma RTC de 45 y 15 segundos. Entre la entrada y la salida registradas pasaron 49 y 20 segundos. Se oyó un chasquido en los parlantes durante los sondeos del RTC en ambos ensayos, incluido el segundo con `Speaker Switch` de ALSA apagado. Ambos ciclos registraron `Unbalanced IRQ 172 wake disable` en la reanudación del AXP228.
 
-En un tercer ensayo se habilitó temporalmente el servicio del botón durante el mismo arranque de prueba. Una pulsación corta inició `deep` a las 00:32:44 y el registro identificó el AXP228 como causa del despertar antes del vencimiento de la alarma de respaldo. La salida se registró a las 00:32:59. El aviso de IRQ se repitió. Quedó pendiente confirmar si el chasquido se oyó también al despertar con el botón.
+En un tercer ensayo se habilitó temporalmente el servicio del botón durante el mismo arranque de prueba. Una pulsación corta inició `deep` a las 00:32:44 y el registro identificó el AXP228 como causa del despertar antes del vencimiento de la alarma de respaldo. La salida se registró a las 00:32:59. Se repitieron el aviso de IRQ y el chasquido.
 
 El overlay original controla el amplificador de parlantes por GPIO11 del RP1. El sondeo del botón despierta brevemente el RP1 para leer el AXP228. El repositorio original no documenta el chasquido ni cambia el GPIO del amplificador al detectar el botón. [Parche de audio original](https://github.com/noktoborus/uconsole-gentoo/tree/7cb2c5d3fe4c0ea9c1570d5183fbee29bb0751b3/sys-kernel/uconsole-pi-kernel/files/7.3.7/patches) · [Sondeo en Gentoo](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)
+
+En Debian seguía activo `clockworkpi-audio-patch.service`, que fuerza GPIO11 a alto con `pinctrl` si no hay audífonos. El pin estaba alto con el PCM cerrado. Detener solo ese servicio bajó GPIO11, eliminó el chasquido en el siguiente ciclo `deep` y mantuvo el audio funcional. Una reproducción por ALSA elevó el pin durante el tono y el kernel volvió a bajarlo al terminar.
+
+### Corrección y comprobaciones
+
+- El `.deb` incluye una condición de systemd que omite `clockworkpi-audio-patch.service` cuando se ejecuta `7.3.7-uconsole-cm5` o `7.3.7-uconsole-cm5-suspend`. En un arranque con el kernel de Rex se aplica la política normal de ese servicio. [Condiciones de unidades systemd](https://manpages.debian.org/trixie/systemd/systemd.unit.5.en.html#ConditionKernelVersion=)
+- Recompila con `./build.sh`. Si el kernel experimental está en uso, vuelve al arranque normal antes de instalar la actualización. Con versiones anteriores en `dist/`, selecciona el archivo explícitamente con `sudo ./install.sh --apply --package dist/uconsole-cm5-suspend_7.3.7+20261202-4_arm64.deb`.
+- En el siguiente `tryboot`, comprueba que `systemctl is-active clockworkpi-audio-patch.service` devuelva `inactive`. Usa `sudo pinctrl get 11` para comprobar el pin en reposo y durante una reproducción controlada. Repite un ciclo con RTC y uno con el botón antes de configurar la suspensión por inactividad.
+- El aviso `Unbalanced IRQ 172 wake disable` persistió con el audio corregido. La traza pasa por `axp20x_pek_resume` y `axp20x_ac_power_resume` y apunta a la IRQ del AXP228. Al reportarlo al autor, adjunta la traza de `journalctl -k -b`, identifica la versión del kernel y del EEPROM, y menciona que el equipo reanudó en ambos casos. [Hilo original](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)
 
 Cuando la prueba resulte satisfactoria, puedes seleccionar el kernel de forma persistente con `sudo uconsole-suspend-boot enable`. Para volver al kernel habitual y retirar el paquete, ejecuta:
 

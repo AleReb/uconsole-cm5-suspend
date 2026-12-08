@@ -9,7 +9,7 @@ downloads=$work/downloads
 linux_commit=ca2a655ab584baa5b7b284ed3b1e0db0a56dc37a
 tfa_commit=96922f8b04da6d00f84cc6e92cab1aecdfa5d781
 package=uconsole-cm5-suspend
-package_version=7.3.7+20261202-3
+package_version=7.3.7+20261202-4
 upstream_release=uconsole-pi-kernel-7.3.7_p20261202-r2
 published=kernel-cm5-7.3.7_p20261202-r2.tar.xz
 published_sha256=9aa0120cc52e9d120116164f5ae025e64abd7f0d91ee5539597595809a286814
@@ -134,7 +134,7 @@ doc=$staging/usr/share/doc/$package
 systemd=$staging/usr/lib/systemd
 udev=$staging/usr/lib/udev/rules.d
 mkdir -p "$firmware/overlays" "$staging/DEBIAN" "$staging/usr/sbin" "$staging/usr/lib/modules" "$doc" \
-    "$systemd/system" "$systemd/system-sleep" "$udev"
+    "$systemd/system/clockworkpi-audio-patch.service.d" "$systemd/system-sleep" "$udev"
 
 if [[ $mode == --published ]]; then
     cp -a "$binary/lib/modules/$release" "$staging/usr/lib/modules/"
@@ -168,6 +168,7 @@ install -m755 packaging/uconsole-suspend-preflight "$staging/usr/sbin/"
 install -m755 packaging/prerm "$staging/DEBIAN/"
 install -m755 packaging/power-button "$data/"
 install -m644 packaging/uconsole-suspend-button@.service "$systemd/system/"
+install -m644 packaging/60-uconsole-cm5-suspend.conf "$systemd/system/clockworkpi-audio-patch.service.d/"
 install -m644 packaging/80-uconsole-cm5-suspend.rules "$udev/"
 ln -s ../../uconsole-cm5-suspend/power-button "$systemd/system-sleep/uconsole-cm5-suspend"
 printf '%s\n' "$release" > "$data/kernel-release"
