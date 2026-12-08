@@ -2,6 +2,17 @@
 
 Paquete experimental para el **ClockworkPi uConsole con Raspberry Pi Compute Module 5** y las imágenes ARM64 de Rex que usan APT y systemd. Combina Linux **7.3.7 de 4 KiB**, el parche 0021 para los avisos de IRQ al reanudar y TF‑A `bl31-cm5.bin` con la corrección de PSCI para los núcleos secundarios. El paquete prepara un arranque de prueba por `tryboot` y permite seleccionar el kernel más adelante. [Imágenes de Rex](https://images.ak-rex.com/) · [Versión base del kernel](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [Corrección de TF‑A](https://github.com/raspberrypi/arm-trusted-firmware/pull/2)
 
+## Estado
+
+Verificado en un uConsole con **CM5 Rev 1.0**, arranque desde NVMe, EEPROM del 2 de diciembre de 2026 e imagen Debian 13 de Rex. La versión `7.3.7+20261202-6+source` quedó como kernel principal con `--finalize` el 8 de diciembre de 2026. Las 20 comprobaciones pasaron:
+
+- Suspensión `deep` de 20 s con la alarma del RTC, entrada y salida registradas.
+- Al reanudar: teclado, Wi-Fi MediaTek, NVMe en lectura y escritura, pantalla, batería y tarjeta de sonido `uConsole`.
+- Ningún error nuevo del kernel ni aviso `Unbalanced IRQ`.
+- Servicio del botón activo, `clockworkpi-audio-patch.service` omitido y amplificador apagado en silencio.
+
+El despertar por botón tarda hasta 5 s, por el sondeo del RTC. Todavía no se midió el consumo en suspensión de este paquete; el autor de los parches midió cerca de 1 W.
+
 ## Botón de encendido
 
 | Pulsación | Acción en las imágenes compatibles |
@@ -98,7 +109,7 @@ El kernel principal usa la copia del archivo de parámetros hecha al preparar la
 
 ### Ensayos en Debian 13
 
-En el CM5 Rev 1.0 con arranque NVMe y EEPROM del 2 de diciembre de 2026, el registro confirmó dos ciclos `deep` con alarma RTC de 45 y 15 segundos. Entre la entrada y la salida registradas pasaron 49 y 20 segundos. Se oyó un chasquido en los parlantes durante los sondeos del RTC en ambos ensayos, incluido el segundo con `Speaker Switch` de ALSA apagado. Ambos ciclos registraron `Unbalanced IRQ 172 wake disable` en la reanudación del AXP228.
+En el CM5 Rev 1.0 con arranque NVMe y EEPROM del 2 de diciembre de 2026, el registro confirmó dos ciclos `deep` con alarma RTC de 45 y 15 segundos. Entre la entrada y la salida registradas pasaron 49 y 20 segundos. Se oyó un chasquido en los parlantes durante los sondeos del RTC en ambos ensayos, incluido el segundo con `Speaker Switch` de ALSA apagado. Ambos ciclos registraron `Unbalanced IRQ 172 wake disable` en la reanudación del AXP228. Estos ensayos usaron el kernel publicado, sin el parche `0021` ni las correcciones de audio.
 
 En un tercer ensayo se habilitó temporalmente el servicio del botón durante el mismo arranque de prueba. Una pulsación corta inició `deep` a las 00:32:44 y el registro identificó el AXP228 como causa del despertar antes del vencimiento de la alarma de respaldo. La salida se registró a las 00:32:59. Se repitieron el aviso de IRQ y el chasquido.
 
@@ -114,7 +125,7 @@ En Debian seguía activo `clockworkpi-audio-patch.service`, que fuerza GPIO11 a 
 - El parche `0021` aborda el aviso `Unbalanced IRQ 172 wake disable`. La IRQ 172 es la línea del AXP228 en GPIO2 del RP1, cuyo controlador no admite interrupciones de despertar. `regmap-irq` ignoraba el error al activar el despertar en esa línea y luego lo desactivaba al reanudar. El parche contabiliza las activaciones que acepta el controlador. El despertar sigue dependiendo del sondeo del RTC. La reaparición del aviso en una compilación con 0021 impide que `--finalize` la deje como principal.
 - Antes del parche `0021`, el aviso persistió con el audio corregido. La traza pasa por `axp20x_pek_resume` y `axp20x_ac_power_resume` y apunta a la IRQ del AXP228. Al reportarlo al autor, adjunta la traza de `journalctl -k -b`, identifica la versión del kernel y del EEPROM, y menciona que el equipo reanudó en ambos casos. [Hilo original](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)
 
-Cuando la prueba resulte satisfactoria, puedes seleccionar el kernel de forma persistente con `sudo uconsole-suspend-boot enable`. Para volver al kernel habitual y retirar el paquete, ejecuta:
+Para dejar el kernel como principal usa `sudo ./install.sh --finalize` desde el arranque de prueba en modo botón (ver [Dejar el kernel como principal](#dejar-el-kernel-como-principal)). `enable` exige esa verificación. Para volver al kernel habitual y retirar el paquete, ejecuta:
 
 ```sh
 sudo uconsole-suspend-boot disable
@@ -125,7 +136,19 @@ sudo apt remove uconsole-cm5-suspend
 
 Si habilitaste el arranque persistente y necesitas recuperarlo desde otra máquina, monta la partición de firmware y quita el bloque delimitado por `# BEGIN uconsole-cm5-suspend` y `# END uconsole-cm5-suspend` de `config.txt`.
 
-Para actualizar el paquete, vuelve primero al kernel habitual. Tras la actualización, vuelve a ejecutar `stage` y prueba el arranque.
+Para actualizar el paquete, vuelve primero al kernel habitual con `sudo uconsole-suspend-boot disable` y un reinicio. Después repite la instalación con `--apply --buttons --tryboot` y cierra con `--finalize`.
+
+## Actualizaciones del sistema
+
+`sudo apt full-upgrade` funciona como siempre:
+
+- `akrex-kernel` actualiza el kernel de Rex en `/boot/firmware`. No toca `/boot/firmware/uconsole-suspend/`, desde donde arranca este kernel. El de Rex queda como respaldo.
+- `uconsole-cm5-suspend` es un paquete local: APT no lo actualiza ni lo retira. Las mejoras del kernel de Rex no llegan a este kernel; requiere una compilación nueva.
+- El initramfs de este kernel se genera al preparar la prueba y no se regenera con las actualizaciones. Repite la preparación si cambias la configuración de `initramfs-tools` o el cifrado del disco.
+- Una actualización pendiente del EEPROM bloquea la suspensión hasta reiniciar.
+- Si algo retira el bloque `uconsole-cm5-suspend` de `config.txt`, el equipo arranca con el kernel de Rex.
+
+Los scripts propios que lean rutas fijas de `/sys` pueden necesitar ajustes. La GPU se llama `1002000000.gpu` en este kernel y `1002000000.v3d` en el de Rex; busca `gpu_stats` en `/sys/bus/platform/drivers/v3d/*/gpu_stats`.
 
 ## Procedencia de las fuentes
 
