@@ -142,12 +142,21 @@ def check_audio(package, report):
             report.append("AVISO No se pudo leer GPIO11 con pinctrl.")
 
 
+def managed_digest(path):
+    # Ignore the boot block the package adds to config.txt, which an upgrade removes first.
+    content = path.read_bytes().decode("utf-8").replace("\n" + boot_code["ENABLE"], "")
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
 def fingerprint(package):
     installation = boot_code["BootInstallation"](BOOT, package)
     cmdline = installation.test_config()
     _, configs = installation.config_files()
-    boot_files = {str(path.relative_to(BOOT.resolve())): digest(path) for path in (*configs, cmdline)}
-    boot_files["tryboot.txt"] = digest(installation.tryboot) if installation.tryboot.is_file() else None
+    boot_files = {str(path.relative_to(BOOT.resolve())): managed_digest(path) for path in (*configs, cmdline)}
+    tryboot = installation.tryboot
+    # The package removes and recreates its own tryboot.txt during an upgrade.
+    managed = tryboot.is_file() and tryboot.read_text() == boot_code["TRYBOOT"]
+    boot_files["tryboot.txt"] = digest(tryboot) if tryboot.is_file() and not managed else None
     files = ("firmware/kernel_2712.img", "firmware/bl31-cm5.bin",
              "firmware/overlays/clockworkpi-uconsole-cm5.dtbo", "kernel-release")
     return {

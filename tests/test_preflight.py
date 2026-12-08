@@ -34,5 +34,15 @@ class RexUserspaceTests(unittest.TestCase):
             check()
 
 
+class ManagedFilesTests(unittest.TestCase):
+    def test_config_digest_ignores_the_package_boot_block(self):
+        import tempfile
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        plain, enabled = directory / "plain.txt", directory / "enabled.txt"
+        plain.write_text("[all]\narm_freq=2400\n")
+        enabled.write_text("[all]\narm_freq=2400\n\n" + preflight["boot_code"]["ENABLE"])
+        self.assertEqual(preflight["managed_digest"](plain), preflight["managed_digest"](enabled))
+
+
 if __name__ == "__main__":
     unittest.main()
