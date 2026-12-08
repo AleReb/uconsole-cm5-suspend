@@ -42,21 +42,21 @@ def digest(path):
 
 def check_host():
     if run("dpkg", "--print-architecture") != "arm64":
-        raise ValueError("El paquete requiere un sistema APT ARM64.")
+        raise ValueError("The package requires an ARM64 system with APT.")
     if int(run("systemctl", "--version").split()[1]) < 244:
-        raise ValueError("Se requiere systemd 244 o posterior para las condiciones de arranque.")
+        raise ValueError("The boot conditions require systemd 244 or later.")
     info = Path("/etc/os-release")
     if info.is_file():
         for line in info.read_text().splitlines():
             if line.startswith("PRETTY_NAME="):
                 return line.split("=", 1)[1].strip('"')
-    return "Linux ARM64 con APT y systemd"
+    return "ARM64 Linux with APT and systemd"
 
 
 def device_int(path):
     value = path.read_bytes()
     if len(value) != 4:
-        raise ValueError(f"Propiedad del árbol de dispositivos inválida: {path.name}")
+        raise ValueError(f"Invalid device tree property: {path.name}")
     return int.from_bytes(value, "big")
 
 
@@ -64,19 +64,19 @@ def check_boot(package):
     model = (TREE / "model").read_bytes().rstrip(b"\0").decode()
     compatible = (TREE / "compatible").read_bytes().split(b"\0")
     if not set(compatible).intersection((b"raspberrypi,5-compute-module", b"raspberrypi,5-compute-module-lite")):
-        raise ValueError(f"Se requiere un CM5. Modelo detectado: {model}")
+        raise ValueError(f"A CM5 is required. Detected model: {model}")
     if device_int(EEPROM / "suspend-to-ram") != 1:
-        raise ValueError("El EEPROM activo no anuncia suspend-to-ram=1.")
+        raise ValueError("The active EEPROM bootloader does not advertise suspend-to-ram=1.")
     boot_mode = device_int(EEPROM / "boot-mode")
     if boot_mode not in (1, 6):
-        raise ValueError(f"Se requiere arrancar directamente desde SD, eMMC o NVMe. Modo activo: {boot_mode:#x}")
+        raise ValueError(f"The system must boot directly from SD, eMMC, or NVMe. Active boot mode: {boot_mode:#x}")
     if not BOOT.is_mount():
-        raise ValueError("La partición de firmware debe estar montada en /boot/firmware o /boot.")
+        raise ValueError("The firmware partition must be mounted at /boot/firmware or /boot.")
     if "ro" in run("findmnt", "-n", "-o", "OPTIONS", "--target", BOOT).split(","):
-        raise ValueError("La partición de firmware está montada en solo lectura.")
+        raise ValueError("The firmware partition is mounted read-only.")
     pending = [name for name in ("pieeprom.upd", "pieeprom.bin", "recovery.bin") if (BOOT / name).exists()]
     if pending or Path("/run/rpi-eeprom-update-pending").exists():
-        raise ValueError("Existe una actualización de EEPROM pendiente. Resuélvela antes del ensayo.")
+        raise ValueError("An EEPROM update is pending. Complete it before testing.")
     boot_code["BootInstallation"](BOOT, package).test_config()
     boot_code["firmware_rtc"]()
     firmware = package / "firmware"
@@ -84,7 +84,7 @@ def check_boot(package):
     current_initramfs = max((p.stat().st_size for p in (*BOOT.glob("initramfs*"), *BOOT.glob("initrd.img*"))), default=0)
     reserve = firmware_size + max(32 * 1024**2, current_initramfs) + 8 * 1024**2
     if shutil.disk_usage(BOOT).free < reserve:
-        raise ValueError(f"La partición de arranque requiere al menos {reserve // 1024**2 + 1} MiB libres para el ensayo.")
+        raise ValueError(f"The boot partition needs at least {reserve // 1024**2 + 1} MiB of free space for the test.")
     return model, boot_mode
 
 
@@ -119,27 +119,27 @@ def check_audio(package, report):
     kernel = Path("/proc/version").read_text()
     rex_kernel = "rex@" in kernel
     unit = boot_code["rex_audio_unit"]()
-    report.append(f"OK Kernel activo {os.uname().release}" + (" (imagen de Rex)." if rex_kernel else "."))
+    report.append(f"OK Running kernel {os.uname().release}" + (" (Rex image)." if rex_kernel else "."))
     if unit is None:
-        report.append("OK No hay servicio de audio de Rex; el kernel de prueba controlará el amplificador.")
+        report.append("OK The Rex audio service is absent. The test kernel will control the amplifier.")
     else:
         state = subprocess.run(["systemctl", "is-active", REX_AUDIO_UNIT], text=True,
-                               capture_output=True).stdout.strip() or "estado no disponible"
+                               capture_output=True).stdout.strip() or "status unavailable"
         if not (package.parent / AUDIO_DROPIN).is_file():
-            raise ValueError(f"{unit} controla GPIO11 y el paquete no trae {AUDIO_DROPIN.name}. "
-                             "Compila una versión del paquete que lo incluya.")
-        report.append(f"OK {REX_AUDIO_UNIT} ({state}) se omitirá con el kernel de prueba; "
-                      "sigue activo con tu kernel habitual.")
+            raise ValueError(f"{unit} controls GPIO11, and the package is missing {AUDIO_DROPIN.name}. "
+                             "Build a package that includes the systemd drop-in.")
+        report.append(f"OK {REX_AUDIO_UNIT} ({state}) will be skipped on the test kernel. "
+                      "It remains available on your regular kernel.")
         if os.uname().release == (package / "kernel-release").read_text().strip() and state == "active":
-            report.append(f"AVISO {REX_AUDIO_UNIT} está activo con el kernel de prueba. Reinicia tras instalar el paquete.")
+            report.append(f"WARNING {REX_AUDIO_UNIT} is active on the test kernel. Reboot after installing the package.")
     lines, _ = boot_code["BootInstallation"](BOOT, package).config_files(ignore_managed=True)
     for setting in gpio11_settings("\n".join(lines)):
-        report.append(f"AVISO config.txt fija GPIO11 en una sección que aplica al CM5: {setting}")
+        report.append(f"WARNING config.txt sets GPIO11 in a section that applies to the CM5: {setting}")
     if shutil.which("pinctrl"):
         try:
-            report.append(f"OK Estado de GPIO11 (amplificador): {run('pinctrl', 'get', '11')}")
+            report.append(f"OK GPIO11 amplifier state: {run('pinctrl', 'get', '11')}")
         except subprocess.SubprocessError:
-            report.append("AVISO No se pudo leer GPIO11 con pinctrl.")
+            report.append("WARNING Could not read GPIO11 with pinctrl.")
 
 
 def managed_digest(path):
@@ -174,16 +174,16 @@ def package_data(archive, temporary):
     archive = archive.resolve()
     fields = archive.with_name(archive.name + ".sha256").read_text().split()
     if len(fields) != 2 or fields[1].lstrip("*") != archive.name or fields[0] != digest(archive):
-        raise ValueError("La suma SHA-256 del .deb no coincide.")
+        raise ValueError("The .deb SHA-256 checksum does not match.")
     if run("dpkg-deb", "-f", archive, "Package") != "uconsole-cm5-suspend" or \
        run("dpkg-deb", "-f", archive, "Architecture") != "arm64":
-        raise ValueError("Se requiere el .deb ARM64 de uconsole-cm5-suspend.")
+        raise ValueError("The ARM64 uconsole-cm5-suspend .deb is required.")
     run("dpkg-deb", "-x", archive, temporary)
     package = temporary / INSTALLED.relative_to("/")
     release = (package / "kernel-release").read_text().strip()
     modules = temporary / "usr/lib/modules" / release
     if not any(modules.rglob("mt7921u.ko*")) or not (modules / "modules.builtin").is_file():
-        raise ValueError("Faltan los módulos esperados del kernel, incluido el Wi-Fi MediaTek.")
+        raise ValueError("Expected kernel modules are missing, including MediaTek Wi-Fi.")
     return package
 
 
@@ -208,26 +208,26 @@ def eeprom_backup(directory, report):
         except (OSError, subprocess.SubprocessError):
             continue
     if os.geteuid() == 0 and shutil.which("rpi-eeprom-ab"):
-        dump = directory / "eeprom-completo.bin"
+        dump = directory / "eeprom-dump.bin"
         try:
             run("rpi-eeprom-ab", "dump", dump)
             if dump.stat().st_size != 2 * 1024**2:
-                raise ValueError("Tamaño inesperado para el EEPROM del CM5.")
-            report.append("OK Volcado completo del EEPROM (2 MiB).")
+                raise ValueError("Unexpected CM5 EEPROM size.")
+            report.append("OK Saved the full EEPROM dump (2 MiB).")
             return
         except (OSError, ValueError, subprocess.SubprocessError):
             dump.unlink(missing_ok=True)
     if not config.is_file():
-        report.append("AVISO Se guardó la versión del EEPROM. Las herramientas disponibles no pudieron leer su configuración.")
+        report.append("WARNING Saved the EEPROM version. The available tools could not read its configuration.")
         return
     # The recovery image is built offline from an exact shipped firmware revision.
     for base in Path("/usr/lib/firmware/raspberrypi/bootloader-2712").glob(f"*/pieeprom-{timestamp:%Y-%m-%d}.bin"):
         signature = f"READONLYVER {timestamp:%Y/%m/%d %H:%M:%S} {version[:8]} ".encode()
         if signature in base.read_bytes():
-            run("rpi-eeprom-config", "--config", config, "--out", directory / "eeprom-reconstruida.bin", base)
-            report.append("AVISO EEPROM reconstruida con la base oficial y la configuración activa. No es un volcado físico.")
+            run("rpi-eeprom-config", "--config", config, "--out", directory / "eeprom-reconstructed.bin", base)
+            report.append("WARNING Reconstructed the EEPROM image from the official firmware and the active configuration.")
             return
-    report.append("AVISO Se guardó la configuración del EEPROM. Para intentar el volcado físico, ejecuta el script con sudo.")
+    report.append("WARNING Saved the EEPROM configuration. Run the script with sudo to attempt a full dump.")
 
 
 def backing_disk(path):
@@ -241,11 +241,11 @@ def verify(directory):
     expected = json.loads((directory / "preflight.json").read_text())
     check_boot(INSTALLED)
     if expected != fingerprint(INSTALLED):
-        raise ValueError("Cambió el arranque, el EEPROM o el paquete desde el respaldo. Ejecuta el chequeo otra vez.")
+        raise ValueError("The boot configuration, EEPROM, or package changed after the backup. Run the preflight check again.")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verifica y respalda el uConsole CM5 antes de preparar tryboot.")
+    parser = argparse.ArgumentParser(description="Check and back up the uConsole CM5 before staging tryboot.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--package", type=Path)
     mode.add_argument("--installed", action="store_true")
@@ -260,7 +260,7 @@ def main():
         os.umask(0o077)
         destination = args.backup_dir.resolve()
         if destination.is_relative_to(BOOT.resolve()):
-            raise ValueError("El respaldo debe quedar fuera de la partición de arranque.")
+            raise ValueError("The backup must be saved outside the boot partition.")
         destination.mkdir(parents=True, exist_ok=True)
         date = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
         backup = Path(tempfile.mkdtemp(prefix=f"{date}-", dir=destination))
@@ -273,27 +273,27 @@ def main():
                 model, mode_number = check_boot(package)
                 check_audio(package, report)
                 state = fingerprint(package)
-                report.append(f"OK {model} · {distribution} ARM64 · modo de arranque {mode_number:#x}.")
-                report.append("OK El EEPROM anuncia suspend-to-ram=1. Falta verificar la reanudación en hardware.")
+                report.append(f"OK {model} · {distribution} ARM64 · boot mode {mode_number:#x}.")
+                report.append("OK The EEPROM advertises suspend-to-ram=1. Resume still needs to be tested on the device.")
         except errors as error:
-            report.append(f"ERROR Comprobación previa · {error}")
+            report.append(f"ERROR Preflight check · {error}")
         try:
             if not BOOT.is_mount():
-                raise ValueError("La partición de arranque no está montada.")
+                raise ValueError("The boot partition is not mounted.")
             archive(backup, "boot-firmware.tar.gz", BOOT, ".")
             modules = Path("/lib/modules", os.uname().release).resolve()
-            archive(backup, "modulos-activos.tar.gz", modules.parent, modules.name)
-            archive(backup, "configuracion.tar.gz", "/", *(p for p in CONFIG_FILES if Path("/", p).exists()))
+            archive(backup, "active-modules.tar.gz", modules.parent, modules.name)
+            archive(backup, "configuration.tar.gz", "/", *(p for p in CONFIG_FILES if Path("/", p).exists()))
             eeprom_backup(backup, report)
             if backing_disk(backup) == backing_disk(BOOT):
-                report.append("AVISO El respaldo está en el mismo disco físico que el arranque.")
-            report.append("OK Archivos de arranque, módulos y configuración respaldados y comparados con el origen.")
+                report.append("WARNING The backup is on the same physical disk as the boot partition.")
+            report.append("OK Backed up boot files, modules, and configuration and verified the copies against the originals.")
         except errors as error:
-            report.append(f"ERROR Respaldo incompleto · {error}")
+            report.append(f"ERROR Incomplete backup · {error}")
         ok = state is not None and not any(line.startswith("ERROR") for line in report)
         if ok:
             (backup / "preflight.json").write_text(json.dumps(state, indent=2) + "\n")
-        (backup / "informe.txt").write_text("\n".join(report) + "\n")
+        (backup / "report.txt").write_text("\n".join(report) + "\n")
         with (backup / "SHA256SUMS").open("w") as sums:
             for path in sorted(backup.iterdir()):
                 if path != backup / "SHA256SUMS":

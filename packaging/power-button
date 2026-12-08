@@ -57,7 +57,7 @@ def handle_event(event):
         if state == SLEEP or (state and timestamp < int(state) + SECOND):
             return False
         if not MEM_SLEEP.is_file() or not any(mode.strip("[]") == "deep" for mode in MEM_SLEEP.read_text().split()):
-            print("El kernel no ofrece el modo deep.", file=sys.stderr, flush=True)
+            print("The kernel does not support deep suspend.", file=sys.stderr, flush=True)
             return False
         MEM_SLEEP.write_text("deep\n")
         subprocess.run(["/usr/bin/systemctl", "suspend"], check=False)
@@ -66,7 +66,7 @@ def handle_event(event):
         deadline = time.monotonic() + 15
         while transition() == SLEEP:
             if time.monotonic() >= deadline:
-                print("La reanudación aún no terminó. Pulsa de nuevo para apagar.", file=sys.stderr, flush=True)
+                print("The system is still resuming. Press the power button again to shut down.", file=sys.stderr, flush=True)
                 return False
             time.sleep(0.05)
         return subprocess.run(["/usr/bin/systemctl", "poweroff"], check=False).returncode == 0

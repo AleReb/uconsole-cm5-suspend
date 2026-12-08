@@ -68,7 +68,7 @@ def firmware_rtc(directory=Path("/sys/class/rtc")):
         if (rtc / "wakealarm").is_file() and compatible.is_file() and \
                 b"raspberrypi,rpi-rtc" in compatible.read_bytes().split(b"\0"):
             return rtc
-    raise ValueError("No se encontró el RTC integrado del CM5 con alarma disponible.")
+    raise ValueError("The built-in CM5 RTC with wake alarm support was not found.")
 
 
 def usb_ids(path):
@@ -100,7 +100,7 @@ def journal_cursor():
     import json
     result = command("journalctl", "-k", "-b", "-n", "1", "-o", "json", "--output-fields=__CURSOR")
     if result.returncode or not result.stdout.strip():
-        raise ValueError("No se pudo leer el registro del kernel para verificar la reanudación.")
+        raise ValueError("Could not read the kernel log to verify resume.")
     return json.loads(result.stdout.splitlines()[-1])["__CURSOR"]
 
 
@@ -122,12 +122,12 @@ def hardware_checks():
     root = command("findmnt", "-n", "-o", "SOURCE,OPTIONS", "/").stdout.split()
     panel = [read_text(p) for p in Path("/sys/class/backlight").glob("*/bl_power")]
     return [
-        (bool(usb & KEYBOARDS), "Teclado interno del uConsole presente."),
-        (bool(wireless), f"Interfaz Wi-Fi presente: {', '.join(wireless) or 'ninguna'}."),
-        (len(root) == 2 and "rw" in root[1].split(","), f"Sistema raíz montado en lectura y escritura: {root[0] if root else '?'}."),
-        ("0" in panel, "Luz de la pantalla encendida."),
-        (Path("/sys/class/power_supply/axp20x-battery").is_dir(), "Batería del AXP228 visible."),
-        (Path("/proc/asound/uConsole").exists(), "Tarjeta de sonido uConsole presente."),
+        (bool(usb & KEYBOARDS), "Built-in uConsole keyboard detected."),
+        (bool(wireless), f"Wi-Fi interfaces detected: {', '.join(wireless) or 'none'}."),
+        (len(root) == 2 and "rw" in root[1].split(","), f"Root filesystem mounted read-write: {root[0] if root else '?'}."),
+        ("0" in panel, "Display backlight is on."),
+        (Path("/sys/class/power_supply/axp20x-battery").is_dir(), "AXP228 battery detected."),
+        (Path("/proc/asound/uConsole").exists(), "uConsole sound card detected."),
     ]
 
 
@@ -143,49 +143,49 @@ def wait_for(check, seconds):
 def run_checks(release, suspend, wake_seconds):
     results = []
     states = read_text("/sys/power/state").split()
-    results.append(("mem" in states and "[deep]" in read_text("/sys/power/mem_sleep"), "Suspensión mem en modo deep disponible."))
+    results.append(("mem" in states and "[deep]" in read_text("/sys/power/mem_sleep"), "Deep suspend to RAM is available."))
     buttons = "uconsole_suspend.manual" not in read_text(CMDLINE)
-    results.append((buttons, "Arranque en modo botón (sin uconsole_suspend.manual)."))
+    results.append((buttons, "Running in button mode (uconsole_suspend.manual is absent)."))
     service = command("systemctl", "is-active", "uconsole-suspend-button@*.service").stdout.split()
-    results.append(("active" in service, "Servicio del botón activo."))
+    results.append(("active" in service, "Power button service is active."))
     if rex_audio_unit():
         state = command("systemctl", "is-active", REX_AUDIO_UNIT).stdout.strip()
-        results.append((state != "active", f"Servicio de audio de Rex omitido ({state})."))
+        results.append((state != "active", f"Rex audio service is skipped ({state})."))
     if shutil.which("pinctrl") and read_text("/proc/asound/uConsole/pcm0p/sub0/status") == "closed":
         pin = command("pinctrl", "get", "11").stdout.strip()
-        results.append(("| lo" in pin, f"Amplificador apagado sin audio: {pin}"))
+        results.append(("| lo" in pin, f"Amplifier is off when audio is idle: {pin}"))
     results += hardware_checks()
     if not suspend or not all(ok for ok, _ in results):
         return results
     rtc = firmware_rtc()
     device = Path("/dev", rtc.name)
     if read_text(rtc / "wakealarm"):
-        return results + [(False, f"{rtc.name} ya tiene una alarma programada.")]
+        return results + [(False, f"{rtc.name} already has a wake alarm set.")]
     cursor = journal_cursor()
     mediatek, ub500 = known_usb_devices()
     alarm = command("rtcwake", "-d", device, "-m", "no", "-s", str(wake_seconds))
     if alarm.returncode:
-        return results + [(False, f"No se pudo programar el RTC: {alarm.stderr.strip()}")]
+        return results + [(False, f"Could not set the RTC alarm: {alarm.stderr.strip()}")]
     request = command("systemctl", "suspend")
     if request.returncode:
         command("rtcwake", "-d", device, "-m", "disable")
-        return results + [(False, f"systemctl suspend falló: {request.stderr.strip()}")]
+        return results + [(False, f"systemctl suspend failed: {request.stderr.strip()}")]
     exited = wait_for(lambda: any("PM: suspend exit" in line for line in kernel_log(cursor)), wake_seconds + 120)
     log = kernel_log(cursor)
-    results.append((any("PM: suspend entry (deep)" in line for line in log), "Entró en suspensión deep."))
-    results.append((exited, f"Reanudó tras la alarma del RTC ({wake_seconds} s)."))
+    results.append((any("PM: suspend entry (deep)" in line for line in log), "Entered deep suspend."))
+    results.append((exited, f"Resumed after the RTC alarm ({wake_seconds} s)."))
     if exited:
         wait_for(lambda: all(ok for ok, _ in hardware_checks()), 30)
-        results += [(ok, f"Tras reanudar: {text}") for ok, text in hardware_checks()]
+        results += [(ok, f"After resume: {text}") for ok, text in hardware_checks()]
         current_mediatek, current_ub500 = known_usb_devices()
         errors = unexpected_errors(kernel_log(cursor, "err"), mediatek | current_mediatek, ub500 | current_ub500)
-        results.append((not errors, "Sin errores nuevos del kernel tras reanudar." if not errors
-                        else "Errores del kernel tras reanudar: " + " | ".join(errors[:5])))
+        results.append((not errors, "No new kernel errors after resume." if not errors
+                        else "Kernel errors after resume: " + " | ".join(errors[:5])))
         warnings = sum("Unbalanced IRQ" in line for line in log)
         if warnings:
             patched = release.endswith("-uconsole-cm5-suspend")
             results.append((not patched, f"Unbalanced IRQ ({warnings}) " +
-                            ("persiste con el parche 0021." if patched else "en el kernel binario anterior al parche 0021.")))
+                            ("still occurs with patch 0021." if patched else "on the published kernel predating patch 0021.")))
     return results
 
 
@@ -215,7 +215,7 @@ class BootInstallation:
     def firmware_path(self, name):
         path = (self.boot / name.lstrip("/")).resolve()
         if not path.is_relative_to(self.boot.resolve()):
-            raise ValueError(f"Ruta fuera de la partición de firmware: {name}")
+            raise ValueError(f"Path is outside the firmware partition: {name}")
         return path
 
     def config_files(self, ignore_managed=False):
@@ -223,7 +223,7 @@ class BootInstallation:
 
         def read_config(path, ancestors):
             if path in ancestors:
-                raise ValueError(f"Inclusión circular en {path.name}.")
+                raise ValueError(f"Circular include in {path.name}.")
             config = path.read_text()
             files[path] = config
             lines = []
@@ -258,25 +258,25 @@ class BootInstallation:
                 elif key.strip() == "cmdline":
                     cmdline = value.strip()
         if not overlay:
-            raise ValueError("config.txt debe cargar el overlay clockworkpi-uconsole-cm5.")
+            raise ValueError("config.txt must load the clockworkpi-uconsole-cm5 overlay.")
         cmdline_path = self.firmware_path(cmdline)
         if any((self.boot / name).exists() for name in ("autoboot.txt", "boot.img", "tryboot.img")):
-            raise ValueError("El arranque A/B por partición y las imágenes de arranque firmadas requieren configuración manual.")
+            raise ValueError("Partition-based A/B boot and signed boot images require manual configuration.")
         if self.tryboot.exists() and self.tryboot.read_text() != TRYBOOT:
-            raise ValueError("Ya existe un tryboot.txt ajeno al paquete.")
+            raise ValueError("A tryboot.txt file managed outside this package already exists.")
         if not cmdline_path.is_file():
-            raise ValueError(f"Falta el archivo de parámetros del kernel: {cmdline}")
+            raise ValueError(f"Kernel command line file is missing: {cmdline}")
         return cmdline_path
 
     def legacy_module_link(self):
         modules = MODULE_DIRECTORY / self.release
         packaged = PACKAGED_MODULE_DIRECTORY / self.release
         if not packaged.is_dir():
-            raise ValueError(f"Faltan los módulos de {self.release} en {PACKAGED_MODULE_DIRECTORY}.")
+            raise ValueError(f"Modules for {self.release} are missing from {PACKAGED_MODULE_DIRECTORY}.")
         if modules.resolve() == packaged.resolve():
             return None
         if os.path.lexists(modules):
-            raise ValueError(f"Ya existe un directorio de módulos ajeno al paquete: {modules}")
+            raise ValueError(f"A module directory managed outside this package already exists: {modules}")
         return modules
 
     def owned_slot(self):
@@ -288,10 +288,10 @@ class BootInstallation:
         mode = "buttons" if buttons else "manual"
         if self.slot.exists():
             if not self.owned_slot():
-                raise ValueError(f"Ya existe {self.slot} y pertenece a otra instalación.")
+                raise ValueError(f"{self.slot} already exists and belongs to another installation.")
             mode_file = self.slot / ".mode"
             if not mode_file.is_file() or mode_file.read_text().strip() != mode:
-                raise ValueError("Ya hay un arranque preparado en otro modo. Retíralo antes de volver a preparar.")
+                raise ValueError("A test boot is already staged in another mode. Remove it before staging a new one.")
         else:
             legacy_link = self.legacy_module_link()
             if legacy_link:
@@ -318,11 +318,11 @@ class BootInstallation:
         if not self.tryboot.exists():
             atomic_write(self.tryboot, TRYBOOT)
         os.sync()
-        print('Arranque de prueba preparado. Para probarlo usa sudo reboot "0 tryboot".')
+        print('Test boot staged. To boot it, run sudo reboot "0 tryboot".')
 
     def verify(self, suspend=True, wake_seconds=20):
         if not self.owned_slot() or os.uname().release != self.release:
-            raise ValueError("Arranca primero con el kernel de prueba: sudo reboot '0 tryboot'.")
+            raise ValueError("Boot into the test kernel first: sudo reboot '0 tryboot'.")
         results = run_checks(self.release, suspend, wake_seconds)
         report = "\n".join(f"{'OK' if ok else 'ERROR'} {text}" for ok, text in results)
         REPORT_DIRECTORY.mkdir(parents=True, exist_ok=True)
@@ -332,10 +332,10 @@ class BootInstallation:
         marker = self.slot / ".verified"
         if not all(ok for ok, _ in results):
             marker.unlink(missing_ok=True)
-            raise ValueError(f"La verificación falló. Informe en {REPORT_DIRECTORY}/verify-{stamp}.txt")
+            raise ValueError(f"Verification failed. See the report at {REPORT_DIRECTORY}/verify-{stamp}.txt")
         if suspend:
             atomic_write(marker, f"{self.release}\n{read_text(BOOT_ID)}\n{stamp}\n")
-        print("Verificación correcta.")
+        print("Verification passed.")
 
     def finalize(self):
         self.verify()
@@ -344,20 +344,20 @@ class BootInstallation:
     def enable(self):
         self.test_config()
         if not self.owned_slot() or os.uname().release != self.release:
-            raise ValueError("Arranca primero con el kernel de prueba y verifica que funcione.")
+            raise ValueError("Boot into the test kernel and verify it first.")
         if read_text(self.slot / ".mode") != "buttons" or "uconsole_suspend.manual" in read_text(CMDLINE):
-            raise ValueError("El arranque de prueba está en modo manual y dejaría el botón desactivado. "
-                             "Prepara la prueba con --buttons y verifícala antes de fijar el kernel.")
+            raise ValueError("The test boot is in manual mode. Making it the default would keep the power button service disabled. "
+                             "Stage the test boot with --buttons and verify it before making it the default.")
         verified = read_text(self.slot / ".verified").splitlines()
         if verified[:2] != [self.release, read_text(BOOT_ID)]:
-            raise ValueError("Falta una verificación correcta en este arranque. Ejecuta finalize.")
+            raise ValueError("Verification must pass on the current boot. Run finalize.")
         config = self.config.read_bytes().decode("utf-8")
         if ENABLE not in config:
             if BEGIN in config or END in config:
-                raise ValueError("El bloque de arranque fue editado. Revísalo en config.txt.")
+                raise ValueError("The boot block was edited. Review it in config.txt.")
             atomic_write(self.config, config + "\n" + ENABLE)
         os.sync()
-        print("El kernel experimental quedó seleccionado para el arranque normal.")
+        print("The experimental kernel is now the default for normal boots.")
 
     def disable(self):
         config = self.config.read_bytes().decode("utf-8")
@@ -365,12 +365,12 @@ class BootInstallation:
             atomic_write(self.config, config.replace("\n" + ENABLE, "", 1))
             os.sync()
         elif BEGIN in config or END in config:
-            raise ValueError("El bloque de arranque fue editado. Retíralo manualmente de config.txt.")
-        print("El arranque normal usará la configuración anterior al reiniciar.")
+            raise ValueError("The boot block was edited. Remove it from config.txt manually.")
+        print("The next normal reboot will use the previous configuration.")
 
     def remove(self):
         if os.uname().release == self.release:
-            raise ValueError("Ejecuta disable y reinicia con el kernel anterior antes de retirar el paquete.")
+            raise ValueError("Run disable and reboot into the previous kernel before removing the package.")
         self.disable()
         if self.tryboot.exists() and self.tryboot.read_text() == TRYBOOT:
             self.tryboot.unlink()
@@ -384,28 +384,28 @@ class BootInstallation:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Gestiona el arranque de prueba del uConsole CM5.")
+    parser = argparse.ArgumentParser(description="Manage the uConsole CM5 test boot.")
     parser.add_argument("action", choices=("stage", "verify", "finalize", "enable", "disable", "remove"))
-    parser.add_argument("--buttons", action="store_true", help="activa el servicio del botón en el kernel de prueba")
+    parser.add_argument("--buttons", action="store_true", help="enable the power button service on the test kernel")
     parser.add_argument("--backup-dir", type=Path)
     parser.add_argument("--verified-backup", type=Path)
-    parser.add_argument("--no-suspend", action="store_true", help="verify sin el ciclo de suspensión")
+    parser.add_argument("--no-suspend", action="store_true", help="run verification without the suspend cycle")
     args = parser.parse_args()
     action = args.action
     try:
         if os.geteuid() != 0:
-            raise ValueError("Ejecuta este comando con sudo.")
+            raise ValueError("Run this command with sudo.")
         if not BOOT_DIRECTORY.is_mount():
-            raise ValueError("Monta primero la partición de firmware en /boot/firmware o /boot.")
+            raise ValueError("Mount the firmware partition at /boot/firmware or /boot first.")
         if action == "stage":
             compatible = (DEVICE_TREE / "compatible").read_bytes().split(b"\0")
             if not any(model in compatible for model in (
                 b"raspberrypi,5-compute-module", b"raspberrypi,5-compute-module-lite",
             )):
-                raise ValueError("Este paquete requiere un Raspberry Pi Compute Module 5.")
+                raise ValueError("This package requires a Raspberry Pi Compute Module 5.")
             supported = DEVICE_TREE / "chosen/bootloader/suspend-to-ram"
             if not supported.is_file() or int.from_bytes(supported.read_bytes(), "big") != 1:
-                raise ValueError("El bootloader activo debe anunciar suspend-to-ram=1.")
+                raise ValueError("The active bootloader must advertise suspend-to-ram=1.")
         with open("/run/lock/uconsole-cm5-suspend.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             installation = BootInstallation(BOOT_DIRECTORY, PACKAGE_DIRECTORY)

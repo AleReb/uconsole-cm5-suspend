@@ -17,7 +17,7 @@ mode=${1:---from-source}
 
 case $mode in
     --published|--prepare|--from-source) ;;
-    *) echo "Uso: $0 [--published|--prepare|--from-source]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--published|--prepare|--from-source]" >&2; exit 2 ;;
 esac
 
 mkdir -p "$downloads"
@@ -38,7 +38,7 @@ fetch() {
     fi
     if [[ $(stat -c %s "$candidate") != "$expected_size" ]] ||
         ! printf '%s  %s\n' "$expected_hash" "$candidate" | "$hash_command" --check --status; then
-        echo "El tamaño o la suma no coinciden para $candidate" >&2
+        echo "Size or checksum mismatch for $candidate" >&2
         return 1
     fi
     if [[ $candidate != "$destination" ]]; then
@@ -62,7 +62,7 @@ extract() (
     trap 'rm -rf -- "$temporary"' EXIT
     tar --extract --file "$archive" --strip-components="$strip" --directory "$temporary"
     for file; do
-        echo "Aplicando ${file##*/}"
+        echo "Applying ${file##*/}"
         patch --directory "$temporary" --strip=1 --batch --forward --fuzz=0 --input "$file"
     done
     mv -T -- "$temporary" "$destination"
@@ -79,13 +79,13 @@ if [[ $mode != --published ]]; then
         packaging/debian.config | sha256sum | cut -c1-16)
     linux=$work/linux-$linux_id
     extract "$linux" "$linux_archive" 1 "$repo"/vendor/linux/patches/*.patch
-    echo "Fuentes verificadas y parcheadas en $linux y $tfa"
+    echo "Verified and patched sources in $linux and $tfa"
     [[ $mode != --prepare ]] || exit 0
 fi
 
-[[ $(gcc -dumpmachine) == aarch64* ]] || { echo 'La compilación requiere un sistema ARM64 nativo.' >&2; exit 1; }
+[[ $(gcc -dumpmachine) == aarch64* ]] || { echo 'A native ARM64 system is required to build the package.' >&2; exit 1; }
 for tool in fdtget fdtput; do
-    command -v "$tool" >/dev/null || { echo "Falta $tool del paquete device-tree-compiler." >&2; exit 1; }
+    command -v "$tool" >/dev/null || { echo "Missing $tool from the device-tree-compiler package." >&2; exit 1; }
 done
 jobs=${JOBS:-$(nproc)}
 mkdir -p dist
@@ -101,7 +101,7 @@ if [[ $mode == --published ]]; then
     overlays=$binary/boot/overlays
 else
     for tool in bison flex bc pkg-config openssl lz4 zstd cpio; do
-        command -v "$tool" >/dev/null || { echo "Falta $tool. Consulta README.md." >&2; exit 1; }
+        command -v "$tool" >/dev/null || { echo "Missing $tool. See README.md." >&2; exit 1; }
     done
     output=$work/build-$linux_id
     mkdir -p "$output"
@@ -114,11 +114,11 @@ else
     make -C "$linux" O="$output" ARCH=arm64 olddefconfig
     for option in CONFIG_SUSPEND=y CONFIG_ARM64_4K_PAGES=y CONFIG_MFD_AXP20X_I2C=y \
         CONFIG_RTC_DRV_RPI=y CONFIG_BLK_DEV_INITRD=y CONFIG_MT7921U=m CONFIG_SECURITY_APPARMOR=y; do
-        grep -qxF "$option" "$output/.config" || { echo "Falta $option en la configuración final." >&2; exit 1; }
+        grep -qxF "$option" "$output/.config" || { echo "The final kernel configuration is missing $option." >&2; exit 1; }
     done
     make -C "$linux" O="$output" ARCH=arm64 -j "$jobs" Image modules dtbs
     release=$(cat "$output/include/config/kernel.release")
-    [[ $release == 7.3.7-uconsole-cm5-suspend ]] || { echo "Versión inesperada: $release" >&2; exit 1; }
+    [[ $release == 7.3.7-uconsole-cm5-suspend ]] || { echo "Unexpected kernel release: $release" >&2; exit 1; }
     package_version+=+source
     image=$output/arch/arm64/boot/Image
     dtbs=$output/arch/arm64/boot/dts/broadcom

@@ -63,7 +63,7 @@ class FirmwareConfigTests(unittest.TestCase):
     def test_detects_include_cycle(self):
         (self.partition / "config.txt").write_text("include extra.txt\n")
         (self.partition / "extra.txt").write_text("include config.txt\n")
-        with self.assertRaisesRegex(ValueError, "Inclusión circular"):
+        with self.assertRaisesRegex(ValueError, "Circular include"):
             self.installation.test_config()
 
     def test_finds_cm5_rtc_when_an_external_rtc_is_first(self):

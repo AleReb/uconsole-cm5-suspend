@@ -17,33 +17,33 @@ while (($#)); do
         --finalize) finalize=true; shift ;;
         --backup-dir|--package)
             if (($# < 2)); then
-                echo "Falta la ruta para $1." >&2
+                echo "$1 requires a path." >&2
                 exit 2
             fi
             if [[ $1 == --backup-dir ]]; then backup_dir=$2; else package=$2; fi
             shift 2 ;;
         -h|--help)
-            echo "Uso: $0 [--apply [--buttons] [--tryboot]] [--backup-dir RUTA] [--package ARCHIVO.deb]"
+            echo "Usage: $0 [--apply [--buttons] [--tryboot]] [--backup-dir PATH] [--package FILE.deb]"
             echo "     $0 --finalize"
-            echo "Sin --apply comprueba el equipo y genera el respaldo. La prueba es manual por defecto."
-            echo "--tryboot reinicia una sola vez con el kernel de prueba al terminar la preparación."
-            echo "--finalize, desde el kernel de prueba en modo botón, verifica el equipo con un ciclo de"
-            echo "suspensión de 20 s y, si todo está bien, lo deja como kernel principal."
+            echo "Run without --apply to check the system and create a backup. The test boot defaults to manual mode."
+            echo "--tryboot reboots once into the test kernel after staging."
+            echo "--finalize verifies the system from a button-mode test boot with a 20-second suspend"
+            echo "cycle and makes the test kernel the default if every check passes."
             exit 0 ;;
-        *) echo "Opción desconocida: $1" >&2; exit 2 ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
 
 if $finalize; then
     if $apply || $tryboot; then
-        echo '--finalize se usa solo, desde el kernel de prueba.' >&2
+        echo 'Run --finalize on its own from the test kernel.' >&2
         exit 2
     fi
     if ((EUID != 0)); then
-        echo 'Usa sudo para verificar y fijar el kernel.' >&2
+        echo 'Use sudo to verify the test kernel and make it the default.' >&2
         exit 1
     fi
-    echo 'Guarda tu trabajo: el equipo se suspenderá unos 20 segundos.'
+    echo 'Save your work. The system will suspend for about 20 seconds.'
     exec /usr/sbin/uconsole-suspend-boot finalize
 fi
 
@@ -58,7 +58,7 @@ if [[ -z $package ]]; then
         fi
     done
     if [[ -z $package ]]; then
-        echo 'Compila el paquete con ./build.sh o selecciona el archivo con --package.' >&2
+        echo 'Build the package with ./build.sh or select a file with --package.' >&2
         exit 1
     fi
 fi
@@ -69,24 +69,24 @@ if [[ -n $backup_dir ]]; then
 fi
 
 if $tryboot && ! $apply; then
-    echo '--tryboot requiere --apply.' >&2
+    echo '--tryboot requires --apply.' >&2
     exit 2
 fi
 if ! $apply; then
     exec "${preflight[@]}"
 fi
 if ((EUID != 0)); then
-    echo 'Usa sudo para instalar y preparar la prueba.' >&2
+    echo 'Use sudo to install the package and stage a test boot.' >&2
     exit 1
 fi
 
 backup=$("${preflight[@]}")
-echo "Respaldo verificado en $backup"
+echo "Verified backup saved to $backup"
 apt-get install "$package"
 /usr/sbin/uconsole-suspend-boot stage --verified-backup "$backup" "${buttons[@]}"
 if $tryboot; then
-    echo 'Reiniciando una sola vez con el kernel de prueba. El siguiente reinicio vuelve al kernel habitual.'
+    echo 'Rebooting once into the test kernel. The next normal reboot will use the previous kernel.'
     sync
     exec reboot '0 tryboot'
 fi
-echo "Preparado. Para probar: sudo reboot '0 tryboot'"
+echo "Test boot staged. To boot it, run sudo reboot '0 tryboot'"
