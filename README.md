@@ -41,12 +41,17 @@ sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-c
 
 `python3 -m unittest discover -s tests` comprueba el botón, la detección del firmware y el RTC, y las verificaciones del instalador.
 
-### Compilación `7.3.7+20261202-5+source`
+### Compilación `7.3.7+20261202-6+source`
 
-El paquete ARM64 construido desde el commit `aa750b6` queda en `dist/`. Se verificaron su SHA-256, los 1.923 módulos y la combinación del overlay del uConsole con los cuatro DTB de CM5 y CM5 Lite. La prueba física anterior corresponde al kernel base. Para esta compilación queda pendiente comprobar que el aviso de IRQ desaparezca al reanudar.
+Desde las fuentes, con el parche `0021`. Cambios respecto de `-5+source`:
+
+- **Sonido.** `-5+source` añadió `overlay_map.dtb`, y el firmware convirtió el `dtoverlay=audremap,pins_12_13` de la imagen de Rex en `audremap-pi5`. Su tarjeta `RP1-Audio-Out` ocupaba la salida de audio del RP1 y la tarjeta `uConsole` fallaba con `-ENODEV`. El mapa del paquete ahora asigna `audremap` a `none` en el CM5, porque el overlay del uConsole ya enruta el audio.
+- **Comprobación previa.** Ignora el `tryboot.txt` y el bloque de `config.txt` que el paquete escribe y que su actualización retira.
+
+En el arranque de prueba de `-5+source` hubo un ciclo `deep` sin el aviso `Unbalanced IRQ`, lo que confirma el parche `0021`. El dispositivo de la GPU se llama `1002000000.gpu` en este kernel y `1002000000.v3d` en el de Rex. Los scripts que lean `gpu_stats` deben buscarlo en `/sys/bus/platform/drivers/v3d/*/gpu_stats`.
 
 ```sh
-(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-5+source_arm64.deb.sha256)
+(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-6+source_arm64.deb.sha256)
 ```
 
 ## Comprobación y respaldo previos
@@ -64,7 +69,7 @@ La comprobación previa también revisa el audio. En la imagen de Rex, `clockwor
 sudo ./install.sh --apply --tryboot
 ```
 
-Si solo tienes el `.deb`, instálalo con `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-5+source_arm64.deb` y ejecuta `sudo uconsole-suspend-boot stage`. `stage` exige un respaldo válido antes de escribir en la partición de firmware. Genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A en el directorio `uconsole-suspend/` de esa partición. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
+Si solo tienes el `.deb`, instálalo con `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-6+source_arm64.deb` y ejecuta `sudo uconsole-suspend-boot stage`. `stage` exige un respaldo válido antes de escribir en la partición de firmware. Genera el initramfs para la máquina y deja el kernel, los DTB, los overlays y TF‑A en el directorio `uconsole-suspend/` de esa partición. El siguiente reinicio normal vuelve a la configuración habitual. Si la prueba se queda bloqueada, reinicia o apaga y vuelve a encender el equipo para recuperar el arranque normal. [Documentación de `tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
 
 Después del arranque comprueba `uname -r`, `/sys/power/state` y `/sys/power/mem_sleep`. La compilación con el parche 0021 debe indicar `7.3.7-uconsole-cm5-suspend`, `mem` debe aparecer entre los estados y `[deep]` debe ser el modo seleccionado. Si hay un RTC externo, `grep -H '^rpi-rtc' /sys/class/rtc/rtc*/name` identifica el dispositivo integrado del CM5. El verificador lo selecciona automáticamente. Para la prueba manual, guarda el trabajo y programa un despertar usando su número:
 
@@ -104,7 +109,7 @@ En Debian seguía activo `clockworkpi-audio-patch.service`, que fuerza GPIO11 a 
 ### Corrección y comprobaciones
 
 - El `.deb` incluye una condición de systemd que omite `clockworkpi-audio-patch.service` cuando se ejecuta `7.3.7-uconsole-cm5` o `7.3.7-uconsole-cm5-suspend`. En un arranque con el kernel de Rex se aplica la política normal de ese servicio. [Condiciones de unidades systemd](https://manpages.debian.org/trixie/systemd/systemd.unit.5.en.html#ConditionKernelVersion=)
-- Si el kernel experimental está en uso, vuelve al arranque normal antes de instalar la actualización. Con varias versiones en `dist/`, selecciona el paquete compilado con `sudo ./install.sh --apply --buttons --tryboot --package dist/uconsole-cm5-suspend_7.3.7+20261202-5+source_arm64.deb`.
+- Si el kernel experimental está en uso, vuelve al arranque normal antes de instalar la actualización. Con varias versiones en `dist/`, selecciona el paquete compilado con `sudo ./install.sh --apply --buttons --tryboot --package dist/uconsole-cm5-suspend_7.3.7+20261202-6+source_arm64.deb`.
 - En el siguiente `tryboot`, comprueba que `systemctl is-active clockworkpi-audio-patch.service` devuelva `inactive`. Usa `sudo pinctrl get 11` para comprobar el pin en reposo y durante una reproducción controlada. Repite un ciclo con RTC y uno con el botón antes de configurar la suspensión por inactividad.
 - El parche `0021` aborda el aviso `Unbalanced IRQ 172 wake disable`. La IRQ 172 es la línea del AXP228 en GPIO2 del RP1, cuyo controlador no admite interrupciones de despertar. `regmap-irq` ignoraba el error al activar el despertar en esa línea y luego lo desactivaba al reanudar. El parche contabiliza las activaciones que acepta el controlador. El despertar sigue dependiendo del sondeo del RTC. La reaparición del aviso en una compilación con 0021 impide que `--finalize` la deje como principal.
 - Antes del parche `0021`, el aviso persistió con el audio corregido. La traza pasa por `axp20x_pek_resume` y `axp20x_ac_power_resume` y apunta a la IRQ del AXP228. Al reportarlo al autor, adjunta la traza de `journalctl -k -b`, identifica la versión del kernel y del EEPROM, y menciona que el equipo reanudó en ambos casos. [Hilo original](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)

@@ -9,7 +9,7 @@ downloads=$work/downloads
 linux_commit=ca2a655ab584baa5b7b284ed3b1e0db0a56dc37a
 tfa_commit=96922f8b04da6d00f84cc6e92cab1aecdfa5d781
 package=uconsole-cm5-suspend
-package_version=7.3.7+20261202-5
+package_version=7.3.7+20261202-6
 upstream_release=uconsole-pi-kernel-7.3.7_p20261202-r2
 published=kernel-cm5-7.3.7_p20261202-r2.tar.xz
 published_sha256=9aa0120cc52e9d120116164f5ae025e64abd7f0d91ee5539597595809a286814
@@ -155,6 +155,10 @@ install -m644 "$dtbs"/bcm2712-rpi-cm5*.dtb "$firmware/"
 install -m644 "$overlays"/*.dtbo "$firmware/overlays/"
 if [[ -f $overlays/overlay_map.dtb ]]; then
     install -m644 "$overlays/overlay_map.dtb" "$firmware/overlays/"
+    # Rex's config.txt loads audremap, which the map turns into audremap-pi5 on the CM5. Its
+    # RP1-Audio-Out card takes the RP1 audio output, and the uConsole card of the patched
+    # overlay fails with -ENODEV. That overlay already routes the audio, so drop audremap here.
+    fdtput -t s "$firmware/overlays/overlay_map.dtb" /audremap bcm2712 none
 fi
 install -m644 "$tfa/build/rpi5/release/bl31.bin" "$firmware/bl31-cm5.bin"
 overlay=$firmware/overlays/clockworkpi-uconsole-cm5.dtbo
