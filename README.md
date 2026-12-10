@@ -59,6 +59,8 @@ The expected value is `00 00 00 01`.
 
 ## Build the package
 
+This project currently has no downloadable `.deb` files on GitHub. Build the ARM64 package locally and use the `.deb` in `dist/` for installation. [GitHub Releases](https://github.com/AleReb/uconsole-cm5-suspend/releases)
+
 On an ARM64 system with APT, install any missing build dependencies and run the commands below from the repository. The default build verifies the sources, applies the 18 uConsole patches and patch 0021, and builds Linux and TF-A. The `.deb` and its checksum are written to `dist/`.
 
 ```sh
@@ -67,7 +69,13 @@ sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-c
 ./build.sh
 ```
 
-Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. Use `--published` to package the upstream binary that predates patch 0021 for comparison. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
+Verify the current package from the repository root.
+
+```sh
+(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-8+source_arm64.deb.sha256)
+```
+
+Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. For comparison, `./build.sh --published` downloads the upstream prebuilt kernel, which predates patch 0021, builds TF-A, and assembles a local `.deb`. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
 
 Run `python3 -m unittest discover -s tests` to test the button handling, firmware and RTC detection, and installer checks.
 
@@ -83,10 +91,6 @@ This build includes patch 0021 and two changes since `-5+source`.
 - **Preflight.** The backup check ignores the package-managed `tryboot.txt` and `config.txt` block that the upgrade removes.
 
 A `deep` suspend cycle during the `-5+source` test boot completed without the `Unbalanced IRQ` warning, confirming patch 0021. The GPU device is named `1002000000.gpu` on this kernel and `1002000000.v3d` on Rex's kernel. Scripts that read `gpu_stats` should look under `/sys/bus/platform/drivers/v3d/*/gpu_stats`.
-
-```sh
-(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-6+source_arm64.deb.sha256)
-```
 
 ## Preflight checks and backup
 
