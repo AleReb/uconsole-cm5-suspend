@@ -57,9 +57,17 @@ od -An -tx1 /proc/device-tree/chosen/bootloader/suspend-to-ram
 
 The expected value is `00 00 00 01`.
 
-## Build the package
+## Download the package
 
-This project currently has no downloadable `.deb` files on GitHub. Build the ARM64 package locally and use the `.deb` in `dist/` for installation. [GitHub Releases](https://github.com/AleReb/uconsole-cm5-suspend/releases)
+Download the ARM64 `.deb` and its `.sha256` file from the experimental release. Save both in `dist/` inside your checkout, then verify the checksum from the repository root. The release also includes the corresponding source archives for rebuilding the package locally. [GitHub pre-release](https://github.com/AleReb/uconsole-cm5-suspend/releases/tag/v7.3.7-20261202-8)
+
+```sh
+(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-8+source_arm64.deb.sha256)
+```
+
+Follow the [installation and test procedure](#install-and-test) to stage a one-time boot with `tryboot`.
+
+## Build the package
 
 On an ARM64 system with APT, install any missing build dependencies and run the commands below from the repository. The default build verifies the sources, applies the 18 uConsole patches and patch 0021, and builds Linux and TF-A. The `.deb` and its checksum are written to `dist/`.
 
@@ -67,12 +75,6 @@ On an ARM64 system with APT, install any missing build dependencies and run the 
 sudo apt install build-essential curl patch xz-utils dpkg-dev device-tree-compiler
 sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-config rsync zstd
 ./build.sh
-```
-
-Verify the current package from the repository root.
-
-```sh
-(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-8+source_arm64.deb.sha256)
 ```
 
 Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. For comparison, `./build.sh --published` downloads the upstream prebuilt kernel, which predates patch 0021, builds TF-A, and assembles a local `.deb`. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
