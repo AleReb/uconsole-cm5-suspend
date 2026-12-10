@@ -71,6 +71,10 @@ Run `./build.sh --prepare` to verify the sources and apply the patches without c
 
 Run `python3 -m unittest discover -s tests` to test the button handling, firmware and RTC detection, and installer checks.
 
+### Builds `7.3.7+20261202-7+source` and `7.3.7+20261202-8+source`
+
+Build `-7+source` installs the ALSA UCM profile for the `uConsole` sound card. The desktop audio session uses the headphone jack signal to disable the internal speaker amplifier when headphones are inserted and select the speakers again when they are removed. Build `-8+source` also disables the RP1 GPIO10 pull-down, which can keep the jack signal low even when headphones are plugged in. During `tryboot`, play audio and check both transitions before and after resuming from suspend.
+
 ### Build `7.3.7+20261202-6+source`
 
 This build includes patch 0021 and two changes since `-5+source`.
@@ -99,7 +103,7 @@ The preflight checks also cover audio. On Rex's image, `clockworkpi-audio-patch.
 sudo ./install.sh --apply --tryboot
 ```
 
-If you only have the `.deb`, install it with `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-6+source_arm64.deb` and run `sudo uconsole-suspend-boot stage`. The `stage` command requires a valid backup before writing to the firmware partition. It builds an initramfs for the machine and stages the kernel, DTBs, overlays, and TF-A under `uconsole-suspend/` on that partition. The next normal reboot restores the regular boot configuration. If the test hangs, reboot or power-cycle the uConsole to recover the normal boot. [Raspberry Pi tryboot documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
+If you only have the `.deb`, install it with `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-8+source_arm64.deb` and run `sudo uconsole-suspend-boot stage`. The `stage` command requires a valid backup before writing to the firmware partition. It builds an initramfs for the machine and stages the kernel, DTBs, overlays, and TF-A under `uconsole-suspend/` on that partition. The next normal reboot restores the regular boot configuration. If the test hangs, reboot or power-cycle the uConsole to recover the normal boot. [Raspberry Pi tryboot documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
 
 After booting, check `uname -r`, `/sys/power/state`, and `/sys/power/mem_sleep`. The build with patch 0021 reports `7.3.7-uconsole-cm5-suspend`. The available states should include `mem`, and `[deep]` should be selected. If you have an external RTC, `grep -H '^rpi-rtc' /sys/class/rtc/rtc*/name` identifies the built-in CM5 RTC. The verifier selects it automatically. For the manual test, save your work and schedule a wake-up using the number of the built-in RTC.
 
@@ -139,7 +143,7 @@ On Debian, `clockworkpi-audio-patch.service` was still active. It uses `pinctrl`
 ### Fixes and verification
 
 - The `.deb` includes a systemd drop-in that skips `clockworkpi-audio-patch.service` on `7.3.7-uconsole-cm5` and `7.3.7-uconsole-cm5-suspend`. The service follows its normal policy when booting Rex's kernel. [systemd unit conditions](https://manpages.debian.org/trixie/systemd/systemd.unit.5.en.html#ConditionKernelVersion=)
-- If the experimental kernel is running, return to a normal boot before installing an update. If `dist/` contains multiple versions, select the source build with `sudo ./install.sh --apply --buttons --tryboot --package dist/uconsole-cm5-suspend_7.3.7+20261202-6+source_arm64.deb`.
+- If the experimental kernel is running, return to a normal boot before installing an update. If `dist/` contains multiple versions, select the source build with `sudo ./install.sh --apply --buttons --tryboot --package dist/uconsole-cm5-suspend_7.3.7+20261202-8+source_arm64.deb`.
 - On the next `tryboot`, confirm that `systemctl is-active clockworkpi-audio-patch.service` returns `inactive`. Run `sudo pinctrl get 11` with audio idle and again during playback to verify the pin. Repeat a suspend cycle with the RTC and one with the button before configuring idle suspend.
 - Patch `0021` addresses the `Unbalanced IRQ 172 wake disable` warning. IRQ 172 is the AXP228 interrupt line on RP1 GPIO2, whose controller does not support wake interrupts. `regmap-irq` discarded the error when enabling wake on that line and then tried to disable wake on resume. The patch tracks successful wake enables. The power button still wakes the system through RTC polling. If the warning reappears on a build with 0021, `--finalize` will stop before setting it as the default kernel.
 - Before patch `0021`, the warning persisted after the audio fix. The trace passes through `axp20x_pek_resume` and `axp20x_ac_power_resume` and points to the AXP228 IRQ. If reporting this to the author, include the trace from `journalctl -k -b`, the kernel and EEPROM versions, and whether the system resumed. [Original forum thread](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)

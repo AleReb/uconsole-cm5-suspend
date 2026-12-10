@@ -9,7 +9,7 @@ downloads=$work/downloads
 linux_commit=ca2a655ab584baa5b7b284ed3b1e0db0a56dc37a
 tfa_commit=96922f8b04da6d00f84cc6e92cab1aecdfa5d781
 package=uconsole-cm5-suspend
-package_version=7.3.7+20261202-6
+package_version=7.3.7+20261202-8
 upstream_release=uconsole-pi-kernel-7.3.7_p20261202-r2
 published=kernel-cm5-7.3.7_p20261202-r2.tar.xz
 published_sha256=9aa0120cc52e9d120116164f5ae025e64abd7f0d91ee5539597595809a286814
@@ -133,8 +133,9 @@ firmware=$data/firmware
 doc=$staging/usr/share/doc/$package
 systemd=$staging/usr/lib/systemd
 udev=$staging/usr/lib/udev/rules.d
+ucm=$staging/usr/share/alsa/ucm2/conf.d/simple-card
 mkdir -p "$firmware/overlays" "$staging/DEBIAN" "$staging/usr/sbin" "$staging/usr/lib/modules" "$doc" \
-    "$systemd/system/clockworkpi-audio-patch.service.d" "$systemd/system-sleep" "$udev"
+    "$systemd/system/clockworkpi-audio-patch.service.d" "$systemd/system-sleep" "$udev" "$ucm"
 
 if [[ $mode == --published ]]; then
     cp -a "$binary/lib/modules/$release" "$staging/usr/lib/modules/"
@@ -167,6 +168,14 @@ pmic=$(fdtget -t s "$overlay" /__symbols__ axp22x)
 fdtput -t u "$overlay" "$pmic/pek-short-press" linux,code 656
 fdtput -t u "$overlay" "$pmic/pek-long-press" linux,code 657
 fdtput -t u "$overlay" "$pmic/pek-long-press" x-powers,time-ms 2500
+# The baseboard drives HP_DET. Disable the RP1's pull-down so a plugged
+# jack can register high, as with Rex's original headphone detection service.
+sound=/fragment@7/__overlay__/uconsole-sound
+jack_property=simple-audio-card,hp-det-gpios
+read -r jack_controller jack_pin jack_flags <<< "$(fdtget -t u "$overlay" "$sound" "$jack_property")"
+# GPIO_PULL_DISABLE is bit 6. Clear the pull-up and pull-down flags first.
+fdtput -t u "$overlay" "$sound" "$jack_property" \
+    "$jack_controller" "$jack_pin" "$(( (jack_flags & ~0x30) | 0x40 ))"
 
 install -m644 README.md LICENSE "$doc/"
 install -m644 "$tfa/docs/license.rst" "$doc/TF-A-license.rst"
@@ -176,6 +185,7 @@ install -m755 packaging/prerm "$staging/DEBIAN/"
 install -m755 packaging/power-button "$data/"
 install -m644 packaging/uconsole-suspend-button@.service "$systemd/system/"
 install -m644 packaging/60-uconsole-cm5-suspend.conf "$systemd/system/clockworkpi-audio-patch.service.d/"
+install -m644 packaging/alsa-ucm/uConsole.conf packaging/alsa-ucm/uConsole-HiFi.conf "$ucm/"
 install -m644 packaging/80-uconsole-cm5-suspend.rules "$udev/"
 ln -s ../../uconsole-cm5-suspend/power-button "$systemd/system-sleep/uconsole-cm5-suspend"
 printf '%s\n' "$release" > "$data/kernel-release"
@@ -187,7 +197,7 @@ Version: $package_version
 Architecture: arm64
 Maintainer: uConsole Suspend maintainers <uconsole-suspend@localhost>
 Installed-Size: $installed_size
-Depends: python3 (>= 3.9), initramfs-tools, kmod, systemd (>= 244), udev
+Depends: python3 (>= 3.9), alsa-ucm-conf, initramfs-tools, kmod, systemd (>= 244), udev
 Description: Experimental suspend-to-RAM kernel and TF-A for uConsole CM5
  Alternate Linux and Arm Trusted Firmware for the ClockworkPi uConsole with
  Raspberry Pi Compute Module 5. Boot testing is opt-in through tryboot.
