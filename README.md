@@ -69,7 +69,7 @@ Follow the [installation and test procedure](#install-and-test) to stage a one-t
 
 ## Build the package
 
-On an ARM64 system with APT, install any missing build dependencies and run the commands below from the repository. The default build verifies the sources, applies the 18 uConsole patches and patch 0021, and builds Linux and TF-A. The `.deb` and its checksum are written to `dist/`.
+On an ARM64 system with APT, install any missing build dependencies and run the commands below from the repository. The default build verifies the sources, applies the 18 uConsole patches and patches 0021 and 0022, and builds Linux and TF-A. The `.deb` and its checksum are written to `dist/`.
 
 ```sh
 sudo apt install build-essential curl patch xz-utils dpkg-dev device-tree-compiler
@@ -77,9 +77,15 @@ sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-c
 ./build.sh
 ```
 
-Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. For comparison, `./build.sh --published` downloads the upstream prebuilt kernel, which predates patch 0021, builds TF-A, and assembles a local `.deb`. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
+Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. For comparison, `./build.sh --published` downloads the upstream prebuilt kernel, which predates patches 0021 and 0022, builds TF-A, and assembles a local `.deb`. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
 
 Run `python3 -m unittest discover -s tests` to test the button handling, firmware and RTC detection, and installer checks.
+
+### Build `7.3.7+20261202-9+source`
+
+This source build fixes the staged `cmdline` setting, which Raspberry Pi firmware resolves under `os_prefix`. With the published `-8+source` package, you can correct an existing boot slot by changing `cmdline=/uconsole-suspend/cmdline-test.txt` to `cmdline=cmdline-test.txt` in `/boot/firmware/uconsole-suspend/boot.txt`. After rebooting, check that `/proc/cmdline` contains the intended `root=` argument and `mem_sleep_default=deep`, and that `/proc/device-tree/chosen/user-warnings` no longer reports a command-line file error. [Issue #1](https://github.com/AleReb/uconsole-cm5-suspend/issues/1) · [Raspberry Pi firmware documentation](https://www.raspberrypi.com/documentation/computers/config_txt.html#os_prefix)
+
+Patch 0022 also ports Fabrice Gasnier's proposed DWC2 fix. It marks the USB host controller accessible before re-enabling interrupts during resume, so a pending interrupt can be handled. Whether this resolves the intermittent trackball lag on the affected CM5 Lite still needs hardware verification. [Issue #2](https://github.com/AleReb/uconsole-cm5-suspend/issues/2) · [Proposed Linux patch](https://lore.kernel.org/linux-usb/20261209-dwc2-low-power-fixes-stm32-v8-3-d8faa41e00f2@foss.st.com/)
 
 ### Builds `7.3.7+20261202-7+source` and `7.3.7+20261202-8+source`
 
@@ -119,7 +125,7 @@ sudo systemctl suspend
 sudo journalctl -k -b --grep='PM: suspend (entry|exit)'
 ```
 
-Check the display, keyboard, NVMe, Wi-Fi, and audio after resume. After validating manual suspend, reboot into the regular kernel, remove the staged files with `sudo uconsole-suspend-boot remove`, and run `sudo ./install.sh --apply --buttons` to test the power button mapping. In this mode, `systemctl status 'uconsole-suspend-button@*.service'` shows whether the service detected the button. Configure idle suspend after verifying both test cycles.
+Check the display, keyboard, trackball responsiveness, NVMe, Wi-Fi, and audio after resume. After validating manual suspend, reboot into the regular kernel, remove the staged files with `sudo uconsole-suspend-boot remove`, and run `sudo ./install.sh --apply --buttons` to test the power button mapping. In this mode, `systemctl status 'uconsole-suspend-button@*.service'` shows whether the service detected the button. Configure idle suspend after verifying both test cycles.
 
 ### Make the test kernel the default
 
@@ -136,6 +142,17 @@ sudo ./install.sh --finalize
 
 The default kernel uses the copy of the kernel command line saved during staging. If you change the original command line later, stage the test boot and verify it again.
 
+### Trackball lag after resume
+
+A CM5 Lite user reported that the trackball moved in bursts after Linux disabled the DWC2 USB host interrupt during deep suspend. Verification identifies the DWC2 interrupt from `/proc/interrupts` before suspend and blocks finalization if the kernel logs that it disabled that interrupt during the test. To test patch 0022, use the source build and check the pointer after RTC and power button wakes. [Issue #2](https://github.com/AleReb/uconsole-cm5-suspend/issues/2)
+
+If the pointer lags after waking, collect the kernel log and move the trackball while checking whether the DWC2 interrupt count advances. Include the kernel and EEPROM versions and the USB devices present when reporting the result.
+
+```sh
+sudo journalctl -k -b --grep='PM: suspend|nobody cared|dwc2|Disabling IRQ|DPM device timeout'
+grep dwc2_hsotg /proc/interrupts
+```
+
 ### Debian 13 test results
 
 On the CM5 Rev 1.0 with NVMe boot and the December 2, 2026 EEPROM, the logs confirmed two `deep` suspend cycles with RTC alarms set for 45 and 15 seconds. The logged entry and exit were 49 and 20 seconds apart, respectively. The speakers popped during RTC polls in both tests, including the second test with the ALSA `Speaker Switch` turned off. Both cycles logged `Unbalanced IRQ 172 wake disable` as the AXP228 resumed. These tests used the published binary before patch 0021 and the audio fixes.
@@ -149,7 +166,7 @@ On Debian, `clockworkpi-audio-patch.service` was still active. It uses `pinctrl`
 ### Fixes and verification
 
 - The `.deb` includes a systemd drop-in that skips `clockworkpi-audio-patch.service` on `7.3.7-uconsole-cm5` and `7.3.7-uconsole-cm5-suspend`. The service follows its normal policy when booting Rex's kernel. [systemd unit conditions](https://manpages.debian.org/trixie/systemd/systemd.unit.5.en.html#ConditionKernelVersion=)
-- If the experimental kernel is running, return to a normal boot before installing an update. If `dist/` contains multiple versions, select the source build with `sudo ./install.sh --apply --buttons --tryboot --package dist/uconsole-cm5-suspend_7.3.7+20261202-8+source_arm64.deb`.
+- If the experimental kernel is running, return to a normal boot before installing an update. If `dist/` contains multiple versions, use `--package` to select the `.deb` you want to test.
 - On the next `tryboot`, confirm that `systemctl is-active clockworkpi-audio-patch.service` returns `inactive`. Run `sudo pinctrl get 11` with audio idle and again during playback to verify the pin. Repeat a suspend cycle with the RTC and one with the button before configuring idle suspend.
 - Patch `0021` addresses the `Unbalanced IRQ 172 wake disable` warning. IRQ 172 is the AXP228 interrupt line on RP1 GPIO2, whose controller does not support wake interrupts. `regmap-irq` discarded the error when enabling wake on that line and then tried to disable wake on resume. The patch tracks successful wake enables. The power button still wakes the system through RTC polling. If the warning reappears on a build with 0021, `--finalize` will stop before setting it as the default kernel.
 - Before patch `0021`, the warning persisted after the audio fix. The trace passes through `axp20x_pek_resume` and `axp20x_ac_power_resume` and points to the AXP228 IRQ. If reporting this to the author, include the trace from `journalctl -k -b`, the kernel and EEPROM versions, and whether the system resumed. [Original forum thread](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)

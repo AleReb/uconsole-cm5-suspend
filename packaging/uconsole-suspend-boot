@@ -22,6 +22,7 @@ MODULE_DIRECTORY = Path("/lib/modules")
 PACKAGED_MODULE_DIRECTORY = Path("/usr/lib/modules")
 CM5_SECTIONS = {"all", "pi5", "cm5", "board-type=0x18"}
 BOOT_SLOT = "uconsole-suspend"
+TEST_CMDLINE = "cmdline-test.txt"
 TRYBOOT = f"# Managed by uconsole-cm5-suspend\ninclude config.txt\n[all]\ninclude {BOOT_SLOT}/boot.txt\n"
 BEGIN = "# BEGIN uconsole-cm5-suspend"
 END = "# END uconsole-cm5-suspend"
@@ -31,7 +32,7 @@ os_prefix={BOOT_SLOT}/
 overlay_prefix=overlays/
 kernel=kernel_2712.img
 armstub={BOOT_SLOT}/bl31-cm5.bin
-cmdline=/cmdline.txt
+cmdline={TEST_CMDLINE}
 auto_initramfs=0
 initramfs initramfs_2712 followkernel
 """
@@ -44,6 +45,8 @@ KEYBOARDS = {"feed:0000", "1eaf:0024", "1eaf:0003"}
 REX_AUDIO_UNIT = "clockworkpi-audio-patch.service"
 MEDIATEK_ERROR = re.compile(r"Bluetooth: (hci\d+): (urb \S+ failed to resubmit|Opcode 0x0c03 failed)")
 UB500_RETRY = re.compile(r"usb (\S+): device descriptor read/64, error -32")
+DWC2_IRQ = re.compile(r"^\s*(\d+):.*\bdwc2_hsotg:")
+DISABLED_IRQ = re.compile(r"^Disabling IRQ #(\d+)\b")
 
 
 def read_text(path):
@@ -163,6 +166,8 @@ def run_checks(release, suspend, wake_seconds):
         return results + [(False, f"{rtc.name} already has a wake alarm set.")]
     cursor = journal_cursor()
     mediatek, ub500 = known_usb_devices()
+    dwc2_irqs = {match[1] for line in read_text("/proc/interrupts").splitlines()
+                 if (match := DWC2_IRQ.match(line))}
     alarm = command("rtcwake", "-d", device, "-m", "no", "-s", str(wake_seconds))
     if alarm.returncode:
         return results + [(False, f"Could not set the RTC alarm: {alarm.stderr.strip()}")]
@@ -186,6 +191,11 @@ def run_checks(release, suspend, wake_seconds):
             patched = release.endswith("-uconsole-cm5-suspend")
             results.append((not patched, f"Unbalanced IRQ ({warnings}) " +
                             ("still occurs with patch 0021." if patched else "on the published kernel predating patch 0021.")))
+        for line in log:
+            match = DISABLED_IRQ.match(line)
+            if match and match[1] in dwc2_irqs:
+                results.append((False, f"DWC2 USB host IRQ {match[1]} was disabled during the suspend cycle. "
+                                "Check trackball responsiveness and save the kernel log."))
     return results
 
 
@@ -292,6 +302,13 @@ class BootInstallation:
             mode_file = self.slot / ".mode"
             if not mode_file.is_file() or mode_file.read_text().strip() != mode:
                 raise ValueError("A test boot is already staged in another mode. Remove it before staging a new one.")
+            boot_config = self.slot / "boot.txt"
+            settings = boot_config.read_text()
+            legacy_cmdline = f"cmdline=/{BOOT_SLOT}/{TEST_CMDLINE}"
+            corrected = settings.replace(f"\n{legacy_cmdline}\n", f"\ncmdline={TEST_CMDLINE}\n")
+            if corrected != settings:
+                (self.slot / ".verified").unlink(missing_ok=True)
+                atomic_write(boot_config, corrected)
         else:
             legacy_link = self.legacy_module_link()
             if legacy_link:
@@ -309,9 +326,8 @@ class BootInstallation:
                 arguments += " mem_sleep_default=deep"
                 if not buttons:
                     arguments += " uconsole_suspend.manual=1"
-                atomic_write(slot / "cmdline-test.txt", arguments + "\n")
-                settings = BOOT_SETTINGS.replace("cmdline=/cmdline.txt", f"cmdline=/{BOOT_SLOT}/cmdline-test.txt")
-                atomic_write(slot / "boot.txt", settings)
+                atomic_write(slot / TEST_CMDLINE, arguments + "\n")
+                atomic_write(slot / "boot.txt", BOOT_SETTINGS)
                 atomic_write(slot / ".mode", mode + "\n")
                 atomic_write(slot / ".kernel-release", self.release + "\n")
                 slot.rename(self.slot)

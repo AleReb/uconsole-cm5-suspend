@@ -1,0 +1,33 @@
+From: Fabrice Gasnier <fabrice.gasnier@foss.st.com>
+Subject: [PATCH] usb: dwc2: fix a possible interrupt storm in hcd resume
+
+Set HCD_FLAG_HW_ACCESSIBLE before enabling host interrupts, so the IRQ
+handler can service a pending interrupt. Reinitialize the HCD while holding
+the controller lock, as dwc2_hcd_reinit() requires.
+
+Backported from the upstream v8 proposal for the pinned Raspberry Pi tree.
+Link: https://lore.kernel.org/linux-usb/20261209-dwc2-low-power-fixes-stm32-v8-3-d8faa41e00f2@foss.st.com/
+Fixes: ef5e0eec4764 ("usb: dwc2: Add clock gating exiting flow by system resume")
+Signed-off-by: Fabrice Gasnier <fabrice.gasnier@foss.st.com>
+
+diff --git a/drivers/usb/dwc2/hcd.c b/drivers/usb/dwc2/hcd.c
+--- a/drivers/usb/dwc2/hcd.c
++++ b/drivers/usb/dwc2/hcd.c
+@@ -4505,8 +4505,6 @@
+ 		 * the global interrupts are disabled.
+ 		 */
+ 		dwc2_core_init(hsotg, false);
+-		dwc2_enable_global_interrupts(hsotg);
+-		dwc2_hcd_reinit(hsotg);
+ 		spin_lock_irqsave(&hsotg->lock, flags);
+ 
+ 		/*
+@@ -4514,6 +4512,8 @@
+ 		 * since an interrupt may rise.
+ 		 */
+ 		set_bit(HCD_FLAG_HW_ACCESSIBLE, &hcd->flags);
++		dwc2_enable_global_interrupts(hsotg);
++		dwc2_hcd_reinit(hsotg);
+ 		break;
+ 	default:
+ 		hsotg->lx_state = DWC2_L0;

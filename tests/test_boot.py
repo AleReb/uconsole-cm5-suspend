@@ -24,6 +24,29 @@ class ResumeLogTests(unittest.TestCase):
     def test_reports_other_errors(self):
         self.assertEqual(boot["unexpected_errors"](["nvme nvme0: I/O timeout"]), ["nvme nvme0: I/O timeout"])
 
+    def test_reports_only_the_disabling_of_the_dwc2_irq_as_a_usb_host_failure(self):
+        check = boot["run_checks"]
+        files = {"/sys/power/state": "mem", "/sys/power/mem_sleep": "[deep]",
+                 "/proc/interrupts": "  58: 123 0 GICv2 105 Level 1000480000.usb, dwc2_hsotg:usb1"}
+        for irq in (58, 33, 580):
+            log = ["PM: suspend entry (deep)", f"Disabling IRQ #{irq}", "PM: suspend exit"]
+            with self.subTest(irq=irq), patch.dict(check.__globals__, {
+                "read_text": lambda path: files.get(str(path), ""),
+                "command": lambda *args: SimpleNamespace(returncode=0, stdout="active"),
+                "rex_audio_unit": lambda: None,
+                "hardware_checks": lambda: [(True, "Built-in uConsole keyboard detected.")],
+                "firmware_rtc": lambda: Path("/sys/class/rtc/rtc0"),
+                "journal_cursor": lambda: "cursor",
+                "known_usb_devices": lambda: (set(), set()),
+                "kernel_log": lambda cursor, priority=None: [] if priority else log,
+            }):
+                errors = [message for ok, message in check("7.3.7-uconsole-cm5-suspend", True, 20) if not ok]
+                if irq == 58:
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn("DWC2 USB host IRQ 58 was disabled", errors[0])
+                else:
+                    self.assertEqual(errors, [])
+
 
 class FirmwareConfigTests(unittest.TestCase):
     def setUp(self):
@@ -59,6 +82,37 @@ class FirmwareConfigTests(unittest.TestCase):
         expected = self.partition / "cmdline.txt"
         expected.touch()
         self.assertEqual(self.installation.test_config(), expected)
+
+    def test_staged_cmdline_path_is_relative_to_os_prefix(self):
+        (self.partition / "config.txt").write_text("dtoverlay=clockworkpi-uconsole-cm5\n")
+        (self.partition / "cmdline.txt").write_text("root=PARTUUID=abcd-02 rootwait\n")
+        (self.installation.package / "firmware" / "overlays").mkdir(parents=True)
+        with patch.object(self.installation, "legacy_module_link", return_value=None), \
+                patch("subprocess.run"), patch("os.sync"), patch("builtins.print"):
+            self.installation.stage()
+
+        config = dict(line.split("=", 1) for line in (self.installation.slot / "boot.txt").read_text().splitlines()
+                      if "=" in line)
+        cmdline = self.partition / (config["os_prefix"] + config["cmdline"])
+        self.assertEqual(cmdline, self.installation.slot / "cmdline-test.txt")
+        self.assertEqual(cmdline.read_text(), "root=PARTUUID=abcd-02 rootwait mem_sleep_default=deep uconsole_suspend.manual=1\n")
+        self.assertEqual(config["armstub"], "uconsole-suspend/bl31-cm5.bin")
+
+    def test_restaging_repairs_an_existing_cmdline_and_clears_verification(self):
+        (self.partition / "config.txt").write_text("dtoverlay=clockworkpi-uconsole-cm5\n")
+        (self.partition / "cmdline.txt").touch()
+        slot = self.installation.slot
+        slot.mkdir()
+        (slot / ".kernel-release").write_text(self.installation.release)
+        (slot / ".mode").write_text("buttons\n")
+        (slot / ".verified").touch()
+        config = slot / "boot.txt"
+        config.write_text("os_prefix=uconsole-suspend/\ncmdline=/uconsole-suspend/cmdline-test.txt\n")
+        with patch("subprocess.run") as run, patch("os.sync"), patch("builtins.print"):
+            self.installation.stage(buttons=True)
+        run.assert_not_called()
+        self.assertEqual(config.read_text(), "os_prefix=uconsole-suspend/\ncmdline=cmdline-test.txt\n")
+        self.assertFalse((slot / ".verified").exists())
 
     def test_detects_include_cycle(self):
         (self.partition / "config.txt").write_text("include extra.txt\n")
