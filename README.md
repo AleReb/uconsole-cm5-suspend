@@ -1,6 +1,6 @@
 # Suspend to RAM on the uConsole CM5
 
-Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Module 5** and Rex's ARM64 images that use APT and systemd. It combines Linux **7.3.7 with 4 KiB pages**, patches 0021 and 0022 for interrupt handling on resume, and TF-A `bl31-cm5.bin` with the PSCI fix for secondary CPU cores. The package stages a one-time test boot with `tryboot` and lets you make the kernel the default after verification. [Rex's images](https://images.ak-rex.com/) · [Base kernel release](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [TF-A fix](https://github.com/raspberrypi/arm-trusted-firmware/pull/2)
+Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Module 5** and Rex's ARM64 images that use APT and systemd. It combines Linux **7.3.7 with 4 KiB pages**, patches 0021 and 0022 for interrupt handling on resume, patch 0023 for RP1 audio, and TF-A `bl31-cm5.bin` with the PSCI fix for secondary CPU cores. The package stages a one-time test boot with `tryboot` and lets you make the kernel the default after verification. [Rex's images](https://images.ak-rex.com/) · [Base kernel release](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [TF-A fix](https://github.com/raspberrypi/arm-trusted-firmware/pull/2)
 
 | Goal | Where to start | When the change takes effect |
 |---|---|---|
@@ -83,7 +83,7 @@ For a first installation, follow [Install and test](#install-and-test). If you a
 
 This checkout builds **revision 10** by default. To reproduce revision 9, use the [revision 9 source tree](https://github.com/AleReb/uconsole-cm5-suspend/tree/v7.3.7-20261202-9) and the Linux and TF-A archives attached to that release. Place both archives in `.work/downloads/` or let the build script fetch them.
 
-On an ARM64 system with APT, install any missing build dependencies and run the commands below from the repository. The default build verifies the sources, applies the 18 uConsole patches and patches 0021 and 0022, and builds Linux and TF-A. The `.deb` and its checksum are written to `dist/`.
+On an ARM64 system with APT, install any missing build dependencies and run the commands below from the repository. The default build verifies the sources, applies the 18 uConsole patches and patches 0021 through 0023, and builds Linux and TF-A. The `.deb` and its checksum are written to `dist/`.
 
 ```sh
 sudo apt install build-essential curl patch xz-utils dpkg-dev device-tree-compiler
@@ -91,7 +91,7 @@ sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-c
 ./build.sh
 ```
 
-Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. For comparison, `./build.sh --published` downloads the upstream prebuilt kernel, which predates patches 0021 and 0022, builds TF-A, and assembles a local `.deb`. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
+Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. For comparison, `./build.sh --published` downloads the upstream prebuilt kernel, which predates patches 0021 through 0023, builds TF-A, and assembles a local `.deb`. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
 
 Run `python3 -m unittest discover -s tests` to test the button handling, firmware and RTC detection, and installer checks.
 
@@ -100,6 +100,12 @@ Run `python3 -m unittest discover -s tests` to test the button handling, firmwar
 The new kernel reports `7.3.7-uconsole-cm5-suspend-r10`. Each source revision gets its own module directory and enables `CONFIG_LIVEPATCH`. Preserve the matching kernel build tree, configuration and symbol versions for developing patches. The upstream `--published` comparison build has neither of these changes.
 
 See [Linux livepatch](#linux-livepatch) for runtime checks and [Online staging](#online-staging) for a complete kernel upgrade.
+
+#### Check internal audio after deep sleep
+
+[Patch 0023](vendor/linux/patches/0023-ASoC-rp1-aout-restore-audio-on-resume.patch) is an experimental fix for double-speed playback. On one CM5, the internal PCM consumed four seconds of silence in about two seconds after several sleep cycles. Rebinding the RP1 output and sound card restored normal timing. The patch mutes and stops the output before sleep, then restores its clock, PWM and FIFO settings before the card resumes. Hardware validation is pending.
+
+With `alsa-utils` installed, pause playback and wait for the internal PCM to close. Run `python3 tests/check_audio_rate.py` before sleep and after each of several deep sleep cycles. The check uses the internal ALSA device directly and expects four seconds of silence to take 3.85 to 4.15 seconds. It never suspends the machine. Also test a cycle with playback active, check for distortion and new PipeWire errors on wake, then pause and repeat the timing check. Verify both speakers and the headphone jack.
 
 ### Build `7.3.7+20261202-9+source`
 
