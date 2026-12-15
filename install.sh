@@ -9,12 +9,22 @@ package=
 buttons=()
 tryboot=false
 finalize=false
+online=false
+initial_args=$#
 while (($#)); do
     case $1 in
         --apply) apply=true; shift ;;
         --buttons) buttons=(--buttons); shift ;;
         --tryboot) tryboot=true; shift ;;
         --finalize) finalize=true; shift ;;
+        --online) online=true; shift ;;
+        --finish-online|--cancel-online)
+            if ((initial_args != 1)); then
+                echo "Run $1 on its own." >&2
+                exit 2
+            fi
+            action=${1#--}
+            exec ./packaging/uconsole-suspend-online "${action%-online}" ;;
         --backup-dir|--package)
             if (($# < 2)); then
                 echo "$1 requires a path." >&2
@@ -24,7 +34,10 @@ while (($#)); do
             shift 2 ;;
         -h|--help)
             echo "Usage: $0 [--apply [--buttons] [--tryboot]] [--backup-dir PATH] [--package FILE.deb]"
-            echo "     $0 --finalize"
+            echo "     $0 --apply --online [--package FILE.deb] [--backup-dir PATH]"
+            echo "     $0 --finish-online | --cancel-online | --finalize"
+            echo "--online prepares a separate button-mode trial while the old suspend kernel is running."
+            echo "Boot it once with sudo reboot '0 tryboot' before --finish-online. Cancel from the old boot."
             echo "Run without --apply to check the system and create a backup. The test boot defaults to manual mode."
             echo "--tryboot reboots once into the test kernel after staging."
             echo "--finalize verifies the system from a button-mode test boot with a 20-second suspend"
@@ -34,6 +47,14 @@ while (($#)); do
     esac
 done
 
+if $online && { ! $apply || $tryboot || $finalize; }; then
+    echo 'Use --apply --online without --tryboot or --finalize. Reboot separately.' >&2
+    exit 2
+fi
+if [[ -d /var/lib/uconsole-suspend-online ]] && { $apply || $finalize; }; then
+    echo 'Finish or cancel the pending online trial first.' >&2
+    exit 1
+fi
 if $finalize; then
     if $apply || $tryboot; then
         echo 'Run --finalize on its own from the test kernel.' >&2
@@ -82,6 +103,9 @@ fi
 
 backup=$("${preflight[@]}")
 echo "Verified backup saved to $backup"
+if $online; then
+    exec ./packaging/uconsole-suspend-online stage --package "$package" --backup "$backup"
+fi
 apt-get install "$package"
 /usr/sbin/uconsole-suspend-boot stage --verified-backup "$backup" "${buttons[@]}"
 if $tryboot; then

@@ -151,7 +151,7 @@ def managed_digest(path):
 def fingerprint(package):
     installation = boot_code["BootInstallation"](BOOT, package)
     cmdline = installation.test_config()
-    _, configs = installation.config_files()
+    _, configs = installation.config_files(ignore_managed=True)
     boot_files = {str(path.relative_to(BOOT.resolve())): managed_digest(path) for path in (*configs, cmdline)}
     tryboot = installation.tryboot
     # The package removes and recreates its own tryboot.txt during an upgrade.

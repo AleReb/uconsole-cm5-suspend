@@ -9,7 +9,7 @@ downloads=$work/downloads
 linux_commit=ca2a655ab584baa5b7b284ed3b1e0db0a56dc37a
 tfa_commit=96922f8b04da6d00f84cc6e92cab1aecdfa5d781
 package=uconsole-cm5-suspend
-package_version=7.3.7+20261202-9
+package_version=7.3.7+20261202-10
 upstream_release=uconsole-pi-kernel-7.3.7_p20261202-r2
 published=kernel-cm5-7.3.7_p20261202-r2.tar.xz
 published_sha256=9aa0120cc52e9d120116164f5ae025e64abd7f0d91ee5539597595809a286814
@@ -100,6 +100,8 @@ if [[ $mode == --published ]]; then
     dtbs=$binary/boot
     overlays=$binary/boot/overlays
 else
+    # The ABI directory must never be shared with another package revision.
+    export LOCALVERSION="-r${package_version##*-}"
     for tool in bison flex bc pkg-config openssl lz4 zstd cpio; do
         command -v "$tool" >/dev/null || { echo "Missing $tool. See README.md." >&2; exit 1; }
     done
@@ -113,12 +115,13 @@ else
     fi
     make -C "$linux" O="$output" ARCH=arm64 olddefconfig
     for option in CONFIG_SUSPEND=y CONFIG_ARM64_4K_PAGES=y CONFIG_MFD_AXP20X_I2C=y \
-        CONFIG_RTC_DRV_RPI=y CONFIG_BLK_DEV_INITRD=y CONFIG_MT7921U=m CONFIG_SECURITY_APPARMOR=y; do
+        CONFIG_RTC_DRV_RPI=y CONFIG_BLK_DEV_INITRD=y CONFIG_MT7921U=m CONFIG_SECURITY_APPARMOR=y \
+        CONFIG_LIVEPATCH=y CONFIG_HAVE_RELIABLE_STACKTRACE=y; do
         grep -qxF "$option" "$output/.config" || { echo "The final kernel configuration is missing $option." >&2; exit 1; }
     done
     make -C "$linux" O="$output" ARCH=arm64 -j "$jobs" Image modules dtbs
     release=$(cat "$output/include/config/kernel.release")
-    [[ $release == 7.3.7-uconsole-cm5-suspend ]] || { echo "Unexpected kernel release: $release" >&2; exit 1; }
+    [[ $release == "7.3.7-uconsole-cm5-suspend$LOCALVERSION" ]] || { echo "Unexpected kernel release: $release" >&2; exit 1; }
     package_version+=+source
     image=$output/arch/arm64/boot/Image
     dtbs=$output/arch/arm64/boot/dts/broadcom

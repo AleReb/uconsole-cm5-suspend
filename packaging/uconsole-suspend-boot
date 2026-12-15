@@ -188,7 +188,7 @@ def run_checks(release, suspend, wake_seconds):
                         else "Kernel errors after resume: " + " | ".join(errors[:5])))
         warnings = sum("Unbalanced IRQ" in line for line in log)
         if warnings:
-            patched = release.endswith("-uconsole-cm5-suspend")
+            patched = re.fullmatch(r".+-uconsole-cm5-suspend(?:-r[0-9]+)?", release) is not None
             results.append((not patched, f"Unbalanced IRQ ({warnings}) " +
                             ("still occurs with patch 0021." if patched else "on the published kernel predating patch 0021.")))
         for line in log:
@@ -293,6 +293,25 @@ class BootInstallation:
         marker = self.slot / ".kernel-release"
         return marker.is_file() and marker.read_text().strip() == self.release
 
+    def build_slot(self, destination, cmdline, mode):
+        subprocess.run(["depmod", "-a", self.release], check=True)
+        with tempfile.TemporaryDirectory(prefix=".uconsole-suspend-", dir=self.boot) as temporary:
+            slot = Path(temporary) / destination.name
+            shutil.copytree(self.package / "firmware", slot, copy_function=shutil.copyfile)
+            overlays = slot / "overlays"
+            for overlay in (self.boot / "overlays").glob("*.dtbo"):
+                if not (overlays / overlay.name).exists():
+                    shutil.copyfile(overlay, overlays / overlay.name)
+            subprocess.run(["mkinitramfs", "-o", slot / "initramfs_2712", self.release], check=True)
+            arguments = cmdline.read_text().strip() + " mem_sleep_default=deep"
+            if mode == "manual":
+                arguments += " uconsole_suspend.manual=1"
+            atomic_write(slot / TEST_CMDLINE, arguments + "\n")
+            atomic_write(slot / "boot.txt", BOOT_SETTINGS.replace(f"{BOOT_SLOT}/", f"{destination.name}/"))
+            atomic_write(slot / ".mode", mode + "\n")
+            atomic_write(slot / ".kernel-release", self.release + "\n")
+            slot.rename(destination)
+
     def stage(self, buttons=False):
         cmdline = self.test_config()
         mode = "buttons" if buttons else "manual"
@@ -313,24 +332,7 @@ class BootInstallation:
             legacy_link = self.legacy_module_link()
             if legacy_link:
                 legacy_link.symlink_to(PACKAGED_MODULE_DIRECTORY / self.release, target_is_directory=True)
-            subprocess.run(["depmod", "-a", self.release], check=True)
-            with tempfile.TemporaryDirectory(prefix=".uconsole-suspend-", dir=self.boot) as temporary:
-                slot = Path(temporary) / BOOT_SLOT
-                shutil.copytree(self.package / "firmware", slot, copy_function=shutil.copyfile)
-                overlays = slot / "overlays"
-                for overlay in (self.boot / "overlays").glob("*.dtbo"):
-                    if not (overlays / overlay.name).exists():
-                        shutil.copyfile(overlay, overlays / overlay.name)
-                subprocess.run(["mkinitramfs", "-o", slot / "initramfs_2712", self.release], check=True)
-                arguments = cmdline.read_text().strip()
-                arguments += " mem_sleep_default=deep"
-                if not buttons:
-                    arguments += " uconsole_suspend.manual=1"
-                atomic_write(slot / TEST_CMDLINE, arguments + "\n")
-                atomic_write(slot / "boot.txt", BOOT_SETTINGS)
-                atomic_write(slot / ".mode", mode + "\n")
-                atomic_write(slot / ".kernel-release", self.release + "\n")
-                slot.rename(self.slot)
+            self.build_slot(self.slot, cmdline, mode)
         if not self.tryboot.exists():
             atomic_write(self.tryboot, TRYBOOT)
         os.sync()

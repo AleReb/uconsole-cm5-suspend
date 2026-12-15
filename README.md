@@ -1,6 +1,12 @@
 # Suspend to RAM on the uConsole CM5
 
-Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Module 5** and Rex's ARM64 images that use APT and systemd. It combines Linux **7.3.7 with 4 KiB pages**, patch 0021 for IRQ warnings on resume, and TF-A `bl31-cm5.bin` with the PSCI fix for secondary CPU cores. The package stages a one-time test boot with `tryboot` and lets you make the kernel the default after verification. [Rex's images](https://images.ak-rex.com/) · [Base kernel release](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [TF-A fix](https://github.com/raspberrypi/arm-trusted-firmware/pull/2)
+Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Module 5** and Rex's ARM64 images that use APT and systemd. It combines Linux **7.3.7 with 4 KiB pages**, patches 0021 and 0022 for interrupt handling on resume, and TF-A `bl31-cm5.bin` with the PSCI fix for secondary CPU cores. The package stages a one-time test boot with `tryboot` and lets you make the kernel the default after verification. [Rex's images](https://images.ak-rex.com/) · [Base kernel release](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [TF-A fix](https://github.com/raspberrypi/arm-trusted-firmware/pull/2)
+
+| Goal | Where to start | When the change takes effect |
+|---|---|---|
+| Install the published ARM64 package | [Download revision 9](#download-the-package) | At the next test boot |
+| Upgrade a running suspend kernel to revision 10 | [Build from source](#build-the-package), then use [online staging](#online-staging) | One test reboot, followed by verification |
+| Apply a compatible function fix to a running revision 10 kernel | [Linux livepatch](#linux-livepatch) | After the patch transition completes, without rebooting |
 
 ## Credits
 
@@ -9,6 +15,12 @@ Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Mo
 - **Rex (ak-rex)** maintains the uConsole hardware patches and Linux images that this package targets. [ClockworkPi Linux repository](https://github.com/ak-rex/rpi-linux) · [Rex's images](https://images.ak-rex.com/)
 
 ## Status
+
+**Revision 9** is the [published experimental build](https://github.com/AleReb/uconsole-cm5-suspend/releases/tag/v7.3.7-20261202-9). The package checksum was verified. Testing the trackball fix on the affected CM5 Lite is still pending.
+
+**Revision 10** is in development. The ARM64 livepatch code, sample patch and DWC2 driver compiled, and the online upgrade tests passed using temporary boot directories. A complete revision 10 package build, a hardware boot and a live patch transition on the CM5 are still pending.
+
+### Revision 6 hardware results
 
 Verified on a uConsole with a **CM5 Rev 1.0**, NVMe boot, the December 2, 2026 EEPROM, and Rex's Debian 13 image. Version `7.3.7+20261202-6+source` became the default kernel via `--finalize` on December 8, 2026. All 20 checks passed.
 
@@ -59,15 +71,17 @@ The expected value is `00 00 00 01`.
 
 ## Download the package
 
-Download the ARM64 `.deb` and its `.sha256` file from the experimental release. Save both in `dist/` inside your checkout, then verify the checksum from the repository root. The release also includes the corresponding source archives for rebuilding the package locally. [GitHub pre-release](https://github.com/AleReb/uconsole-cm5-suspend/releases/tag/v7.3.7-20261202-8)
+Save the [revision 9 ARM64 package](https://github.com/AleReb/uconsole-cm5-suspend/releases/download/v7.3.7-20261202-9/uconsole-cm5-suspend_7.3.7%2B20261202-9%2Bsource_arm64.deb) and its [SHA-256 file](https://github.com/AleReb/uconsole-cm5-suspend/releases/download/v7.3.7-20261202-9/uconsole-cm5-suspend_7.3.7%2B20261202-9%2Bsource_arm64.deb.sha256) in `dist/`. Verify the download from the repository root.
 
 ```sh
-(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-8+source_arm64.deb.sha256)
+(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-9+source_arm64.deb.sha256)
 ```
 
-Follow the [installation and test procedure](#install-and-test) to stage a one-time boot with `tryboot`.
+For a first installation, follow [Install and test](#install-and-test). If you already run a suspend kernel and want to install revision 9, follow [Conventional update](#conventional-update).
 
 ## Build the package
+
+This checkout builds **revision 10** by default. To reproduce revision 9, use the [revision 9 source tree](https://github.com/AleReb/uconsole-cm5-suspend/tree/v7.3.7-20261202-9) and the Linux and TF-A archives attached to that release. Place both archives in `.work/downloads/` or let the build script fetch them.
 
 On an ARM64 system with APT, install any missing build dependencies and run the commands below from the repository. The default build verifies the sources, applies the 18 uConsole patches and patches 0021 and 0022, and builds Linux and TF-A. The `.deb` and its checksum are written to `dist/`.
 
@@ -80,6 +94,12 @@ sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-c
 Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. For comparison, `./build.sh --published` downloads the upstream prebuilt kernel, which predates patches 0021 and 0022, builds TF-A, and assembles a local `.deb`. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
 
 Run `python3 -m unittest discover -s tests` to test the button handling, firmware and RTC detection, and installer checks.
+
+### Build `7.3.7+20261202-10+source` (in development)
+
+The new kernel reports `7.3.7-uconsole-cm5-suspend-r10`. Each source revision gets its own module directory and enables `CONFIG_LIVEPATCH`. Preserve the matching kernel build tree, configuration and symbol versions for developing patches. The upstream `--published` comparison build has neither of these changes.
+
+See [Linux livepatch](#linux-livepatch) for runtime checks and [Online staging](#online-staging) for a complete kernel upgrade.
 
 ### Build `7.3.7+20261202-9+source`
 
@@ -106,7 +126,7 @@ From the repository, run `./install.sh` to check the system, the `.deb`, the RTC
 
 ## Install and test
 
-The first trial uses **manual suspend** with the button service disabled. `--apply` runs the preflight checks again, creates the backup, installs the package, and stages `tryboot`. Add `--tryboot` to reboot into the test kernel once staging finishes, or run `sudo reboot '0 tryboot'` when you are ready.
+For a first installation, start from Rex’s kernel. The first trial uses **manual suspend** with the button service disabled. `--apply` runs the preflight checks again, creates the backup, installs the package, and stages `tryboot`. Add `--tryboot` to reboot into the test kernel once staging finishes, or run `sudo reboot '0 tryboot'` when you are ready.
 
 The preflight checks also cover audio. On Rex's image, `clockworkpi-audio-patch.service` drives the speaker amplifier (GPIO11) with `pinctrl`. On the test kernel, the audio driver controls the pin, so the package skips the Rex service for that kernel. If the service exists and the package lacks the systemd drop-in, preflight stops. It also reports the current pin state and warns if a firmware configuration section that applies to the CM5 sets GPIO11. The installer selects the newest package in `dist/` by default. Use `--package PATH.deb` to select another.
 
@@ -115,9 +135,9 @@ The preflight checks also cover audio. On Rex's image, `clockworkpi-audio-patch.
 sudo ./install.sh --apply --tryboot
 ```
 
-If you only have the `.deb`, install it with `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-8+source_arm64.deb` and run `sudo uconsole-suspend-boot stage`. The `stage` command requires a valid backup before writing to the firmware partition. It builds an initramfs for the machine and stages the kernel, DTBs, overlays, and TF-A under `uconsole-suspend/` on that partition. The next normal reboot restores the regular boot configuration. If the test hangs, reboot or power-cycle the uConsole to recover the normal boot. [Raspberry Pi tryboot documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
+If you only have the `.deb`, install it with `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-9+source_arm64.deb` and run `sudo uconsole-suspend-boot stage`. The `stage` command requires a valid backup before writing to the firmware partition. It builds an initramfs for the machine and stages the kernel, DTBs, overlays, and TF-A under `uconsole-suspend/` on that partition. The next normal reboot restores the regular boot configuration. If the test hangs, reboot or power-cycle the uConsole to recover the normal boot. [Raspberry Pi tryboot documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
 
-After booting, check `uname -r`, `/sys/power/state`, and `/sys/power/mem_sleep`. The build with patch 0021 reports `7.3.7-uconsole-cm5-suspend`. The available states should include `mem`, and `[deep]` should be selected. If you have an external RTC, `grep -H '^rpi-rtc' /sys/class/rtc/rtc*/name` identifies the built-in CM5 RTC. The verifier selects it automatically. For the manual test, save your work and schedule a wake-up using the number of the built-in RTC.
+After booting, check `uname -r`, `/sys/power/state`, and `/sys/power/mem_sleep`. Source builds through revision 9 report `7.3.7-uconsole-cm5-suspend`. Revision 10 adds the suffix `-r10`. The available states should include `mem`, and `[deep]` should be selected. If you have an external RTC, `grep -H '^rpi-rtc' /sys/class/rtc/rtc*/name` identifies the built-in CM5 RTC. The verifier selects it automatically. For the manual test, save your work and schedule a wake-up using the number of the built-in RTC.
 
 ```sh
 sudo rtcwake -d /dev/rtc0 -m no -s 45
@@ -144,7 +164,7 @@ The default kernel uses the copy of the kernel command line saved during staging
 
 ### Trackball lag after resume
 
-A CM5 Lite user reported that the trackball moved in bursts after Linux disabled the DWC2 USB host interrupt during deep suspend. Verification identifies the DWC2 interrupt from `/proc/interrupts` before suspend and blocks finalization if the kernel logs that it disabled that interrupt during the test. To test patch 0022, use the source build and check the pointer after RTC and power button wakes. [Issue #2](https://github.com/AleReb/uconsole-cm5-suspend/issues/2)
+A CM5 Lite user reported that the trackball moved in bursts after Linux disabled the DWC2 USB host interrupt during deep suspend. Verification identifies the DWC2 interrupt from `/proc/interrupts` before suspend and blocks finalization if the kernel logs that it disabled that interrupt during the test. To test patch 0022, use the revision 9 package or a newer source build and check the pointer after RTC and power button wakes. [Issue #2](https://github.com/AleReb/uconsole-cm5-suspend/issues/2)
 
 If the pointer lags after waking, collect the kernel log and move the trackball while checking whether the DWC2 interrupt count advances. Include the kernel and EEPROM versions and the USB devices present when reporting the result.
 
@@ -165,13 +185,14 @@ On Debian, `clockworkpi-audio-patch.service` was still active. It uses `pinctrl`
 
 ### Fixes and verification
 
-- The `.deb` includes a systemd drop-in that skips `clockworkpi-audio-patch.service` on `7.3.7-uconsole-cm5` and `7.3.7-uconsole-cm5-suspend`. The service follows its normal policy when booting Rex's kernel. [systemd unit conditions](https://manpages.debian.org/trixie/systemd/systemd.unit.5.en.html#ConditionKernelVersion=)
-- If the experimental kernel is running, return to a normal boot before installing an update. If `dist/` contains multiple versions, use `--package` to select the `.deb` you want to test.
+- The `.deb` includes a systemd drop-in that skips `clockworkpi-audio-patch.service` on `7.3.7-uconsole-cm5`, `7.3.7-uconsole-cm5-suspend` and revision-specific builds. The service follows its normal policy when booting Rex's kernel. [systemd unit conditions](https://manpages.debian.org/trixie/systemd/systemd.unit.5.en.html#ConditionKernelVersion=)
 - On the next `tryboot`, confirm that `systemctl is-active clockworkpi-audio-patch.service` returns `inactive`. Run `sudo pinctrl get 11` with audio idle and again during playback to verify the pin. Repeat a suspend cycle with the RTC and one with the button before configuring idle suspend.
 - Patch `0021` addresses the `Unbalanced IRQ 172 wake disable` warning. IRQ 172 is the AXP228 interrupt line on RP1 GPIO2, whose controller does not support wake interrupts. `regmap-irq` discarded the error when enabling wake on that line and then tried to disable wake on resume. The patch tracks successful wake enables. The power button still wakes the system through RTC polling. If the warning reappears on a build with 0021, `--finalize` will stop before setting it as the default kernel.
 - Before patch `0021`, the warning persisted after the audio fix. The trace passes through `axp20x_pek_resume` and `axp20x_ac_power_resume` and points to the AXP228 IRQ. If reporting this to the author, include the trace from `journalctl -k -b`, the kernel and EEPROM versions, and whether the system resumed. [Original forum thread](https://forum.clockworkpi.com/t/suspend-to-memory-on-cm5/24114)
 
 Run `sudo ./install.sh --finalize` from the button-mode test boot to set the default kernel. The `enable` command requires a successful verification on the current boot. [Make the test kernel the default](#make-the-test-kernel-the-default)
+
+## Removal and recovery
 
 To return to the regular kernel and remove the package, run the following commands.
 
@@ -184,7 +205,88 @@ sudo apt remove uconsole-cm5-suspend
 
 To recover from another machine after setting the test kernel as the default, mount the firmware partition and remove the block delimited by `# BEGIN uconsole-cm5-suspend` and `# END uconsole-cm5-suspend` from `config.txt`.
 
-To update the package, run `sudo uconsole-suspend-boot disable` and reboot into the regular kernel. Then repeat the installation with `--apply --buttons --tryboot` and finish with `--finalize`.
+## Updating the suspend kernel
+
+Check the installed package and the kernel currently running. Revisions 6 through 9 share the same kernel release string, so use the first command to distinguish their packages.
+
+```sh
+dpkg-query -W -f='${Version}\n' uconsole-cm5-suspend
+uname -r
+```
+
+### Online staging
+
+Use this experimental procedure to upgrade from a running, installed suspend kernel such as revision 9 to a **newer source build starting with revision 10**. It saves the intermediate reboot into Rex’s kernel. The system needs a merged `/usr`, the package-managed boot slot and `tryboot.txt`, and space for both kernels. Complete any pending upgrade first.
+
+**1. Stage the new kernel while the current one runs.** Use the revision 10 checkout and its [locally built package](#build-the-package). Run all installer commands from that checkout.
+
+```sh
+sudo ./install.sh --apply --online --package dist/uconsole-cm5-suspend_7.3.7+20261202-10+source_arm64.deb
+```
+
+The installer verifies the package and backup, copies the new modules into their own directory and builds an initramfs under `uconsole-next/`. It updates `tryboot.txt` while keeping the installed package and normal boot selection intact. Avoid changing packages or boot files during the trial.
+
+**2. Save your work and boot the candidate once.** Online staging leaves the timing of this reboot to you. Run this command separately.
+
+```sh
+sudo reboot '0 tryboot'
+```
+
+**3. Check the trial before replacing the installed package.** For revision 10, expect `7.3.7-uconsole-cm5-suspend-r10` from `uname -r` and `00 00 00 01` from the bootloader flag. Check the display, keyboard, trackball, storage, Wi-Fi and audio.
+
+```sh
+uname -r
+od -An -tx1 /proc/device-tree/chosen/bootloader/tryboot
+ls -d /sys/kernel/livepatch
+```
+
+**To cancel before finishing**, reboot normally if the trial kernel is running. If the test boot hangs, power-cycle the device. From the previous boot, run `sudo ./install.sh --cancel-online` to remove the trial files and restore the previous `tryboot.txt`.
+
+**4. Install the tested package from the trial boot.** This step checks the running revision, the tryboot flag, livepatch support, hardware and checksums. APT then replaces the old package and the installer prepares the regular suspend slot in button mode.
+
+```sh
+sudo ./install.sh --finish-online
+```
+
+If staging fails after APT installs the package, correct the error and retry `--finish-online` from the same trial boot. After a successful installation, Rex’s kernel remains the fallback until finalization.
+
+**5. Make the new kernel the default.** Check the power button service and save your work. [Finalization](#make-the-test-kernel-the-default) runs a 20-second suspend and resume test before changing the normal boot selection.
+
+```sh
+systemctl status 'uconsole-suspend-button@*.service'
+sudo ./install.sh --finalize
+```
+
+### Conventional update
+
+Use this procedure when the target is revision 9 or older, or when online staging is unavailable. If you are running the suspend kernel, return to Rex’s kernel first.
+
+```sh
+sudo uconsole-suspend-boot disable
+sudo reboot
+```
+
+After the regular boot, select the exact package you downloaded. This example installs revision 9 and immediately reboots into the test kernel. Omit `--tryboot` to reboot later with `sudo reboot '0 tryboot'`.
+
+```sh
+sudo ./install.sh --apply --buttons --tryboot --package dist/uconsole-cm5-suspend_7.3.7+20261202-9+source_arm64.deb
+```
+
+Check the hardware after the test boot, then follow [Make the test kernel the default](#make-the-test-kernel-the-default) from the `--finalize` step.
+
+### Linux livepatch
+
+Revision 10 enables `CONFIG_LIVEPATCH`. A trusted livepatch module built for the exact running kernel can replace selected functions without rebooting. **No livepatch modules ship with the package.** A complete kernel image, TF-A or device tree update still requires a boot. [Linux livepatch documentation](https://docs.kernel.org/livepatch/livepatch.html)
+
+On a running revision 10 kernel, inspect the patch state with these read-only commands.
+
+```sh
+uname -r
+ls -d /sys/kernel/livepatch
+find /sys/kernel/livepatch -mindepth 2 -maxdepth 2 \( -name enabled -o -name transition \) -exec grep -H . {} +
+```
+
+An empty directory means no livepatch modules are loaded. For a loaded patch, a value of `1` in `enabled` and `0` in `transition` indicates an enabled patch with no transition in progress.
 
 ## System updates
 
