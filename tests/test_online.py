@@ -158,6 +158,17 @@ class OnlineTests(unittest.TestCase):
         self.assertEqual(self.config.read_text(), self.base)
         self.assertEqual(self.tryboot.read_text(), boot["TRYBOOT"])
 
+    def test_button_release_is_scoped_to_trial_kernel(self):
+        self.stage()
+        paths = list(online["trial_button_files"]())
+        self.assertEqual(len(paths), 2)
+        for path in paths:
+            self.assertIn(f"BindReadOnlyPaths=-{self.state}/%v:", path.read_text())
+        self.assertEqual((self.state / NEW).read_text().strip(), NEW)
+        self.assertFalse((self.state / OLD).exists())
+        online["cancel"]()
+        self.assertFalse(any(path.exists() for path in paths))
+
     def test_reject_legacy_or_duplicate_release(self):
         for release, running, installed in ((OLD, OLD, OLD), (NEW, NEW, NEW), (NEW, "rex", OLD)):
             with self.assertRaises(ValueError):

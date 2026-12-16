@@ -171,14 +171,24 @@ def run_checks(release, suspend, wake_seconds):
     alarm = command("rtcwake", "-d", device, "-m", "no", "-s", str(wake_seconds))
     if alarm.returncode:
         return results + [(False, f"Could not set the RTC alarm: {alarm.stderr.strip()}")]
-    request = command("systemctl", "suspend")
-    if request.returncode:
-        command("rtcwake", "-d", device, "-m", "disable")
-        return results + [(False, f"systemctl suspend failed: {request.stderr.strip()}")]
-    exited = wait_for(lambda: any("PM: suspend exit" in line for line in kernel_log(cursor)), wake_seconds + 120)
+    # An early power-button wake can leave the verifier's alarm armed.
+    # Never cancel a replacement alarm belonging to another program.
+    scheduled = read_text(rtc / "wakealarm")
+    try:
+        request = command("systemctl", "suspend")
+        if request.returncode:
+            return results + [(False, f"systemctl suspend failed: {request.stderr.strip()}")]
+        exited = wait_for(lambda: any("PM: suspend exit" in line for line in kernel_log(cursor)), wake_seconds + 120)
+    finally:
+        if scheduled and read_text(rtc / "wakealarm") == scheduled:
+            cleared = command("rtcwake", "-d", device, "-m", "disable")
+            if cleared.returncode or read_text(rtc / "wakealarm") == scheduled:
+                results.append((False, "Could not clear the verification wake alarm."))
     log = kernel_log(cursor)
-    results.append((any("PM: suspend entry (deep)" in line for line in log), "Entered deep suspend."))
-    results.append((exited, f"Resumed after the RTC alarm ({wake_seconds} s)."))
+    entered = any("PM: suspend entry (deep)" in line for line in log)
+    failed = any("Some devices failed to suspend" in line for line in log)
+    results.append((entered and not failed, "Suspend aborted." if failed else "Entered deep suspend."))
+    results.append((exited and not failed, f"Returned from suspend (RTC alarm set for {wake_seconds} s)."))
     if exited:
         wait_for(lambda: all(ok for ok, _ in hardware_checks()), 30)
         results += [(ok, f"After resume: {text}") for ok, text in hardware_checks()]

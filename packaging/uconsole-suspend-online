@@ -49,7 +49,27 @@ def audio_condition(release):
     return f"[Unit]\nConditionKernelVersion=!{release}\n"
 
 
+def trial_button_files():
+    # Both the button daemon and the sleep hook consult the installed
+    # release. Only the trial kernel has a matching %v file in STATE.
+    for unit in ("uconsole-suspend-button@.service", "systemd-suspend.service"):
+        yield AUDIO.parent.parent / (unit + ".d") / "91-uconsole-trial.conf"
+
+
+def button_config():
+    return (f"[Service]\nBindReadOnlyPaths=-{STATE}/%v:"
+            "/usr/lib/uconsole-cm5-suspend/kernel-release\n")
+
+
+def remove_button_files():
+    for path in trial_button_files():
+        if path.is_file() and path.read_text() == button_config():
+            path.unlink()
+
+
 def stage(archive, backup):
+    if any(os.path.lexists(path) for path in trial_button_files()):
+        raise ValueError("A trial button drop-in already exists.")
     partition = pre["BOOT"]
     if os.path.lexists(STATE) or os.path.lexists(partition / SLOT) or os.path.lexists(AUDIO):
         raise ValueError("A trial or conflicting file already exists. Inspect it before staging another.")
@@ -97,6 +117,10 @@ def stage(archive, backup):
             write(STATE / "image.sha256", digest(package / "firmware/kernel_2712.img"))
             AUDIO.parent.mkdir(parents=True, exist_ok=True)
             write(AUDIO, audio_condition(release))
+            write(STATE / release, release + "\n")
+            for path in trial_button_files():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write(path, button_config())
             modules.mkdir()
             created_modules = True
             shutil.copytree(temp / "extracted/usr/lib/modules" / release, modules,
@@ -114,6 +138,7 @@ def stage(archive, backup):
                 shutil.rmtree(partition / SLOT)
             if created_modules:
                 shutil.rmtree(modules)
+            remove_button_files()
             shutil.rmtree(STATE)
             raise
     os.sync()
@@ -144,6 +169,7 @@ def cancel():
     AUDIO.unlink()
     shutil.rmtree(pre["BOOT"] / SLOT)
     shutil.rmtree(MODULES / release)
+    remove_button_files()
     shutil.rmtree(STATE)
     os.sync()
 
@@ -186,6 +212,7 @@ def finish():
         raise
     AUDIO.unlink()
     shutil.rmtree(pre["BOOT"] / SLOT)
+    remove_button_files()
     shutil.rmtree(STATE)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     for event in INPUT.glob("event*"):

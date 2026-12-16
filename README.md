@@ -4,7 +4,7 @@ Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Mo
 
 | Goal | Where to start | When the change takes effect |
 |---|---|---|
-| Install the published ARM64 package | [Download revision 9](#download-the-package) | At the next test boot |
+| Install the published ARM64 package | [Download revision 10](#download-the-package) | At the next test boot |
 | Upgrade a running suspend kernel to revision 10 | [Build from source](#build-the-package), then use [online staging](#online-staging) | One test reboot, followed by verification |
 | Apply a compatible function fix to a running revision 10 kernel | [Linux livepatch](#linux-livepatch) | After the patch transition completes, without rebooting |
 
@@ -16,9 +16,7 @@ Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Mo
 
 ## Status
 
-**Revision 9** is the [published experimental build](https://github.com/AleReb/uconsole-cm5-suspend/releases/tag/v7.3.7-20261202-9). The package checksum was verified. Testing the trackball fix on the affected CM5 Lite is still pending.
-
-**Revision 10** is in development. The ARM64 livepatch code, sample patch and DWC2 driver compiled, and the online upgrade tests passed using temporary boot directories. A complete revision 10 package build, a hardware boot and a live patch transition on the CM5 are still pending.
+**[Revision 10](https://github.com/AleReb/uconsole-cm5-suspend/releases/tag/v7.3.7-20261202-10)** is the current experimental ARM64 release. It was installed as the default kernel on a CM5 Rev 1.0 after a trial boot. The internal double-speed playback issue did not recur in the recorded measurements. Bluetooth headphones sometimes need a manual reconnect after resume. Trackball validation on the affected CM5 Lite and a livepatch transition remain pending.
 
 ### Revision 6 hardware results
 
@@ -71,13 +69,13 @@ The expected value is `00 00 00 01`.
 
 ## Download the package
 
-Save the [revision 9 ARM64 package](https://github.com/AleReb/uconsole-cm5-suspend/releases/download/v7.3.7-20261202-9/uconsole-cm5-suspend_7.3.7%2B20261202-9%2Bsource_arm64.deb) and its [SHA-256 file](https://github.com/AleReb/uconsole-cm5-suspend/releases/download/v7.3.7-20261202-9/uconsole-cm5-suspend_7.3.7%2B20261202-9%2Bsource_arm64.deb.sha256) in `dist/`. Verify the download from the repository root.
+Save the [revision 10 ARM64 package](https://github.com/AleReb/uconsole-cm5-suspend/releases/download/v7.3.7-20261202-10/uconsole-cm5-suspend_7.3.7%2B20261202-10%2Bsource_arm64.deb) and its [SHA-256 file](https://github.com/AleReb/uconsole-cm5-suspend/releases/download/v7.3.7-20261202-10/uconsole-cm5-suspend_7.3.7%2B20261202-10%2Bsource_arm64.deb.sha256) in `dist/`. Verify the download from the repository root.
 
 ```sh
-(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-9+source_arm64.deb.sha256)
+(cd dist && sha256sum -c uconsole-cm5-suspend_7.3.7+20261202-10+source_arm64.deb.sha256)
 ```
 
-For a first installation, follow [Install and test](#install-and-test). If you already run a suspend kernel and want to install revision 9, follow [Conventional update](#conventional-update).
+For a first installation, follow [Install and test](#install-and-test). If you already run a suspend kernel and want to install revision 10, follow [Online staging](#online-staging).
 
 ## Build the package
 
@@ -95,7 +93,7 @@ Run `./build.sh --prepare` to verify the sources and apply the patches without c
 
 Run `python3 -m unittest discover -s tests` to test the button handling, firmware and RTC detection, and installer checks.
 
-### Build `7.3.7+20261202-10+source` (in development)
+### Build `7.3.7+20261202-10+source`
 
 The new kernel reports `7.3.7-uconsole-cm5-suspend-r10`. Each source revision gets its own module directory and enables `CONFIG_LIVEPATCH`. Preserve the matching kernel build tree, configuration and symbol versions for developing patches. The upstream `--published` comparison build has neither of these changes.
 
@@ -103,7 +101,7 @@ See [Linux livepatch](#linux-livepatch) for runtime checks and [Online staging](
 
 #### Check internal audio after deep sleep
 
-[Patch 0023](vendor/linux/patches/0023-ASoC-rp1-aout-restore-audio-on-resume.patch) is an experimental fix for double-speed playback. On one CM5, the internal PCM consumed four seconds of silence in about two seconds after several sleep cycles. Rebinding the RP1 output and sound card restored normal timing. The patch mutes and stops the output before sleep, then restores its clock, PWM and FIFO settings before the card resumes. Hardware validation is pending.
+[Patch 0023](vendor/linux/patches/0023-ASoC-rp1-aout-restore-audio-on-resume.patch) is an experimental fix for double-speed playback. On one CM5, the internal PCM consumed four seconds of silence in about two seconds after several sleep cycles. Rebinding the RP1 output and sound card restored normal timing. The patch mutes and stops the output before sleep, then restores its clock, PWM and FIFO settings before the card resumes. The test CM5 completed 67 deep sleep cycles before installation. The audio measurements did not reproduce double-speed playback.
 
 With `alsa-utils` installed, pause playback and wait for the internal PCM to close. Run `python3 tests/check_audio_rate.py` before sleep and after each of several deep sleep cycles. The check uses the internal ALSA device directly and expects four seconds of silence to take 3.85 to 4.15 seconds. It never suspends the machine. Also test a cycle with playback active, check for distortion and new PipeWire errors on wake, then pause and repeat the timing check. Verify both speakers and the headphone jack.
 
@@ -141,7 +139,7 @@ The preflight checks also cover audio. On Rex's image, `clockworkpi-audio-patch.
 sudo ./install.sh --apply --tryboot
 ```
 
-If you only have the `.deb`, install it with `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-9+source_arm64.deb` and run `sudo uconsole-suspend-boot stage`. The `stage` command requires a valid backup before writing to the firmware partition. It builds an initramfs for the machine and stages the kernel, DTBs, overlays, and TF-A under `uconsole-suspend/` on that partition. The next normal reboot restores the regular boot configuration. If the test hangs, reboot or power-cycle the uConsole to recover the normal boot. [Raspberry Pi tryboot documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
+If you only have the `.deb`, install it with `sudo apt install ./uconsole-cm5-suspend_7.3.7+20261202-10+source_arm64.deb` and run `sudo uconsole-suspend-boot stage`. The `stage` command requires a valid backup before writing to the firmware partition. It builds an initramfs for the machine and stages the kernel, DTBs, overlays, and TF-A under `uconsole-suspend/` on that partition. The next normal reboot restores the regular boot configuration. If the test hangs, reboot or power-cycle the uConsole to recover the normal boot. [Raspberry Pi tryboot documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#tryboot)
 
 After booting, check `uname -r`, `/sys/power/state`, and `/sys/power/mem_sleep`. Source builds through revision 9 report `7.3.7-uconsole-cm5-suspend`. Revision 10 adds the suffix `-r10`. The available states should include `mem`, and `[deep]` should be selected. If you have an external RTC, `grep -H '^rpi-rtc' /sys/class/rtc/rtc*/name` identifies the built-in CM5 RTC. The verifier selects it automatically. For the manual test, save your work and schedule a wake-up using the number of the built-in RTC.
 
