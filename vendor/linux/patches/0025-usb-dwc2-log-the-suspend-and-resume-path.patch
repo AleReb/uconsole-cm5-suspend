@@ -1,0 +1,52 @@
+Subject: [PATCH] usb: dwc2: log the suspend and resume path (diagnostics)
+
+Temporary diagnostics for issue #2. Log the HCD state and the saved
+GAHBCFG at suspend, whether dwc2_resume() found the registers lost and
+restored them, and which way _dwc2_hcd_resume() leaves. One line each per
+sleep cycle; grep the kernel log for "uconsole diag".
+
+Link: https://github.com/AleReb/uconsole-cm5-suspend/issues/2
+
+diff --git a/drivers/usb/dwc2/platform.c b/drivers/usb/dwc2/platform.c
+--- a/drivers/usb/dwc2/platform.c
++++ b/drivers/usb/dwc2/platform.c
+@@ -706,6 +706,11 @@
+ 	 * before that: leave the global enable out, or the port interrupt of
+ 	 * the reconnecting hub storms until the kernel disables the line.
+ 	 */
++	if (!is_device_mode)
++		dev_info(dwc2->dev, "uconsole diag: suspend lx_state=%d power_down=%d gahbcfg=%08x\n",
++			 dwc2->lx_state, dwc2->params.power_down,
++			 dwc2->gr_backup.gahbcfg);
++
+ 	if (!is_device_mode && dwc2->lx_state == DWC2_L2)
+ 		dwc2->gr_backup.gahbcfg &= ~GAHBCFG_GLBL_INTR_EN;
+ 
+@@ -758,6 +763,8 @@
+ 	 * registers must be restored.
+ 	 */
+ 	if (!(dwc2_readl(dwc2, GUSBCFG) & GUSBCFG_TOUTCAL_MASK)) {
++		dev_info(dwc2->dev, "uconsole diag: resume registers lost, restoring gahbcfg=%08x\n",
++			 dwc2->gr_backup.gahbcfg);
+ 		ret = dwc2_restore_critical_registers(dwc2);
+ 		if (ret)
+ 			return ret;
+diff --git a/drivers/usb/dwc2/hcd.c b/drivers/usb/dwc2/hcd.c
+--- a/drivers/usb/dwc2/hcd.c
++++ b/drivers/usb/dwc2/hcd.c
+@@ -4466,6 +4466,7 @@
+ 	if (hprt0 & HPRT0_CONNSTS) {
+ 		set_bit(HCD_FLAG_HW_ACCESSIBLE, &hcd->flags);
+ 		hsotg->lx_state = DWC2_L0;
++		dev_info(hsotg->dev, "uconsole diag: hcd resume early return, port connected\n");
+ 		/* dwc2_resume() may have restored the registers without it */
+ 		dwc2_enable_global_interrupts(hsotg);
+ 		goto unlock;
+@@ -4500,6 +4501,7 @@
+ 		 * port resume is done using the clock gating programming flow.
+ 		 */
+ 		spin_unlock_irqrestore(&hsotg->lock, flags);
++		dev_info(hsotg->dev, "uconsole diag: hcd resume reinitialising core\n");
+ 		dwc2_host_exit_clock_gating(hsotg, 0);
+ 
+ 		/*

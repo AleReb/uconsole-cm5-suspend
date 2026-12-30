@@ -1,6 +1,6 @@
 # Suspend to RAM on the uConsole CM5
 
-Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Module 5** and Rex's ARM64 images that use APT and systemd. It combines Linux **7.3.7 with 4 KiB pages**, patches 0021 and 0022 for interrupt handling on resume, patch 0023 for RP1 audio, and TF-A `bl31-cm5.bin` with the PSCI fix for secondary CPU cores. The package stages a one-time test boot with `tryboot` and lets you make the kernel the default after verification. [Rex's images](https://images.ak-rex.com/) · [Base kernel release](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [TF-A fix](https://github.com/raspberrypi/arm-trusted-firmware/pull/2)
+Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Module 5** and Rex's ARM64 images that use APT and systemd. It combines Linux **7.3.7 with 4 KiB pages**, patches 0021, 0022 and 0024 for interrupt handling on resume, patch 0023 for RP1 audio, and TF-A `bl31-cm5.bin` with the PSCI fix for secondary CPU cores. The package stages a one-time test boot with `tryboot` and lets you make the kernel the default after verification. [Rex's images](https://images.ak-rex.com/) · [Base kernel release](https://github.com/noktoborus/uconsole-gentoo/releases/tag/uconsole-pi-kernel-7.3.7_p20261202-r2) · [TF-A fix](https://github.com/raspberrypi/arm-trusted-firmware/pull/2)
 
 | Goal | Where to start | When the change takes effect |
 |---|---|---|
@@ -17,6 +17,8 @@ Experimental package for the **ClockworkPi uConsole with Raspberry Pi Compute Mo
 ## Status
 
 **[Revision 10](https://github.com/AleReb/uconsole-cm5-suspend/releases/tag/v7.3.7-20261202-10)** is the current experimental ARM64 release. It was installed as the default kernel on a CM5 Rev 1.0 after a trial boot. The internal double-speed playback issue did not recur in the recorded measurements. Bluetooth headphones sometimes need a manual reconnect after resume. Trackball validation on the affected CM5 Lite and a livepatch transition remain pending.
+
+**[Revision 11](https://github.com/AleReb/uconsole-cm5-suspend/releases/tag/v7.3.7-20261202-11)** is a test build for the DWC2 interrupt failure in [issue #2](https://github.com/AleReb/uconsole-cm5-suspend/issues/2). It adds patch 0024 and temporary diagnostics in patch 0025. It has not yet been tested on hardware that reproduces the fault.
 
 ### Revision 6 hardware results
 
@@ -79,9 +81,9 @@ For a first installation, follow [Install and test](#install-and-test). If you a
 
 ## Build the package
 
-This checkout builds **revision 10** by default. To reproduce revision 9, use the [revision 9 source tree](https://github.com/AleReb/uconsole-cm5-suspend/tree/v7.3.7-20261202-9) and the Linux and TF-A archives attached to that release. Place both archives in `.work/downloads/` or let the build script fetch them.
+This checkout builds **revision 11** by default. To reproduce revision 9, use the [revision 9 source tree](https://github.com/AleReb/uconsole-cm5-suspend/tree/v7.3.7-20261202-9) and the Linux and TF-A archives attached to that release. Place both archives in `.work/downloads/` or let the build script fetch them.
 
-On an ARM64 system with APT, install any missing build dependencies and run the commands below from the repository. The default build verifies the sources, applies the 18 uConsole patches and patches 0021 through 0023, and builds Linux and TF-A. The `.deb` and its checksum are written to `dist/`.
+On an ARM64 system with APT, install any missing build dependencies and run the commands below from the repository. The default build verifies the sources, applies the 18 uConsole patches and patches 0021 through 0025, and builds Linux and TF-A. The `.deb` and its checksum are written to `dist/`.
 
 ```sh
 sudo apt install build-essential curl patch xz-utils dpkg-dev device-tree-compiler
@@ -89,9 +91,15 @@ sudo apt install bc bison flex cpio dwarves kmod libelf-dev libssl-dev lz4 pkg-c
 ./build.sh
 ```
 
-Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. For comparison, `./build.sh --published` downloads the upstream prebuilt kernel, which predates patches 0021 through 0023, builds TF-A, and assembles a local `.deb`. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
+Run `./build.sh --prepare` to verify the sources and apply the patches without compiling. For comparison, `./build.sh --published` downloads the upstream prebuilt kernel, which predates patches 0021 through 0025, builds TF-A, and assembles a local `.deb`. Set `JOBS=2` to limit parallel build jobs when other applications need memory.
 
 Run `python3 -m unittest discover -s tests` to test the button handling, firmware and RTC detection, and installer checks.
+
+### Build `7.3.7+20261202-11+source`
+
+The new kernel reports `7.3.7-uconsole-cm5-suspend-r11`. [Patch 0024](vendor/linux/patches/0024-usb-dwc2-keep-interrupts-off-until-the-hcd-is-back.patch) addresses the DWC2 interrupt that patch 0022 did not fully fix. When the controller loses its registers in deep sleep, `dwc2_resume()` restores `GAHBCFG` with the global interrupt enable set. Until `_dwc2_hcd_resume()` runs, the USB host controller driver ignores interrupts, so a reconnecting hub can leave the line asserted until Linux disables it. The patch removes the enable from the saved registers and turns interrupts on in `_dwc2_hcd_resume()`, including on its early return for a connected port.
+
+[Patch 0025](vendor/linux/patches/0025-usb-dwc2-log-the-suspend-and-resume-path.patch) is temporary. It logs one line per step, so `journalctl -k -b --grep='uconsole diag'` shows the controller state at suspend, whether the registers were restored, and which resume path ran.
 
 ### Build `7.3.7+20261202-10+source`
 
@@ -168,12 +176,12 @@ The default kernel uses the copy of the kernel command line saved during staging
 
 ### Trackball lag after resume
 
-A CM5 Lite user reported that the trackball moved in bursts after Linux disabled the DWC2 USB host interrupt during deep suspend. Verification identifies the DWC2 interrupt from `/proc/interrupts` before suspend and blocks finalization if the kernel logs that it disabled that interrupt during the test. To test patch 0022, use the revision 9 package or a newer source build and check the pointer after RTC and power button wakes. [Issue #2](https://github.com/AleReb/uconsole-cm5-suspend/issues/2)
+A CM5 Lite user reported that the trackball moved in bursts after Linux disabled the DWC2 USB host interrupt during deep suspend. Verification identifies the DWC2 interrupt from `/proc/interrupts` before suspend and blocks finalization if the kernel logs that it disabled that interrupt during the test. Patch 0022 alone did not prevent the failure on that machine. To test patch 0024, use revision 11 without any local DWC2 unbind and rebind workaround, and check the pointer after several RTC and power button wakes. [Issue #2](https://github.com/AleReb/uconsole-cm5-suspend/issues/2)
 
 If the pointer lags after waking, collect the kernel log and move the trackball while checking whether the DWC2 interrupt count advances. Include the kernel and EEPROM versions and the USB devices present when reporting the result.
 
 ```sh
-sudo journalctl -k -b --grep='PM: suspend|nobody cared|dwc2|Disabling IRQ|DPM device timeout'
+sudo journalctl -k -b --grep='PM: suspend|nobody cared|dwc2|Disabling IRQ|DPM device timeout|uconsole diag'
 grep dwc2_hsotg /proc/interrupts
 ```
 
